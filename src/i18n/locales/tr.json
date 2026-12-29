@@ -35,65 +35,17 @@
     "recommended": "Önerilen",
     "customName": "Sunucunuz",
     "localName": "Bu bilgisayarda",
-    "cloud": "Anahtar gerekmez: oturum açın, dikte edin",
     "groq": "Çok hızlı · ücretsiz kayıt",
     "openai": "Çok isabetli · GPT-4o Transcribe",
     "fireworks": "Hızlı ve uygun fiyatlı Whisper v3",
     "custom": "OpenAI uyumlu kendi sunucunuz",
-    "local": "Gizli ve ücretsiz · çevrimdışı çalışır"
-  },
-  "cloud": {
-    "price": "3 gün ücretsiz, ardından KDV hariç aylık €8 veya yıllık €49.",
-    "step1": "E-posta adresinizle oturum açın",
-    "step2": "Ücretsiz denemenizi başlatın",
-    "step3": "Bu bilgisayarı yetkilendirin",
-    "start": "Tarayıcıda devam et",
-    "checkCode": "Tarayıcınızın bu kodu gösterdiğini kontrol edin",
-    "waiting": "Tarayıcıda onayınız bekleniyor…",
-    "reopen": "Sayfayı yeniden aç",
-    "connected": "Bağlı hesap: {email}",
-    "denied": "Bu bilgisayar yetkilendirilmedi. Yeniden deneyebilirsiniz.",
-    "expired": "Kodun süresi doldu. Yeni bir kod almak için yeniden deneyin.",
-    "loading": "Hesabınız yükleniyor…",
-    "account": "Hesap",
-    "usageToggle": "Kullanım",
-    "usage": "Bu ay",
-    "usageOf": "{used} / {limit}",
-    "fairUse": "Adil kullanım: günde en fazla {day}, ayda en fazla {month} konuşma.",
-    "manage": "Aboneliği yönet",
-    "choosePlan": "Plan seç",
-    "signIn": "Oturum aç",
-    "signOut": "Oturumu kapat",
-    "plan": {
-      "monthly": "Aylık plan",
-      "yearly": "Yıllık plan",
-      "other": "Planınız"
-    },
-    "status": {
-      "trial": "Ücretsiz deneme, {when} bitiyor",
-      "trialOpen": "Ücretsiz deneme",
-      "renews": "{plan}, {date} tarihinde yenilenir",
-      "cancels": "{plan}, {date} tarihinde sona erer",
-      "pastDue": "Ödeme başarısız oldu. Dikte etmeye devam etmek için kartınızı güncelleyin.",
-      "none": "Etkin bir plan yok. Dikte etmeye başlamak için bir plan seçin.",
-      "canceled": "Planınız sona erdi. Yeniden dikte etmek için bir plan seçin.",
-      "unknown": "Planınızı görmek için hesabınızı açın."
-    },
-    "scene": {
-      "question": "Bu bilgisayar yetkilendirilsin mi?",
-      "thisComputer": "Bu bilgisayar",
-      "authorize": "Yetkilendir",
-      "linked": "Bilgisayar bağlandı"
-    },
-    "trialEnding": {
-      "continues": "Ücretsiz denemeniz {when} bitiyor, ardından planınız devreye girecek. Yapmanız gereken bir şey yok.",
-      "stops": "Ücretsiz denemeniz {when} bitiyor ve yenilenmeyecek. Dikte etmeye devam etmek için planınızı yeniden etkinleştirin."
-    }
+    "local": "Gizli ve ücretsiz · çevrimdışı çalışır",
+    "magpie": "Warp Voice · Wispr Flow"
   },
   "local": {
     "title": "Bu bilgisayarda yazıya dökme",
     "subtitle": "Sesiniz bilgisayarınızdan hiç çıkmaz. Çevrimdışı çalışır ve ücretsizdir.",
-    "tradeoff": "Yazıya dökme, bilgisayarınızın gücünü kullanır: bilgisayar meşgulken daha yavaş olabilir ve Parler Cloud'dan biraz daha az isabetlidir.",
+    "tradeoff": "Yerel yazıya dökme bu bilgisayarın işlem gücünü kullanır.",
     "languagesAll": "Tüm diller",
     "languagesEuropean": "{n} Avrupa dili",
     "languagesCount": "{n} dil",
@@ -140,15 +92,7 @@
       "subtitle": "Parler, bu hizmetlerden birindeki kendi hesabınızla çalışır. İstediğiniz zaman değiştirebilirsiniz.",
       "voice": "Sesiniz",
       "text": "Metniniz",
-      "cloudTitle": "Parler Cloud ile başlayın",
-      "cloudSubtitle": "Ayarlanacak bir şey yok: bir kez oturum açın ve dikte edin. İstediğiniz zaman kendi API anahtarınıza geçebilirsiniz.",
-      "trial": "3 gün ücretsiz",
-      "trialThen": "Ardından KDV hariç aylık €8 veya yıllık €49.",
-      "trialTerms": "Kart gerekli, istediğiniz zaman iptal edin.",
-      "startTrial": "Ücretsiz denemeyi başlat",
-      "ownKey": "Kendi API anahtarımı veya sunucumu kullan",
-      "local": "Bu bilgisayarda yazıya dök",
-      "useCloud": "Bunun yerine Parler Cloud kullan"
+      "local": "Bu bilgisayarda yazıya dök"
     },
     "key": {
       "title": "{provider} hesabınızı bağlayın",
@@ -166,10 +110,6 @@
       "ready": "Parler dikte etmeye hazır.",
       "card": "API anahtarı",
       "waiting": "Anahtarınız bekleniyor"
-    },
-    "signIn": {
-      "title": "Parler Cloud'da oturum açın",
-      "subtitle": "Oluşturulacak anahtar yok: tarayıcınız açılır, oturum açarsınız ve bu bilgisayar hesabınıza bağlanır."
     },
     "permissions": {
       "title": "Parler duysun ve yazsın",
@@ -193,16 +133,6 @@
       "hold": "Basılı tutun…",
       "speak": "…konuşun…",
       "release": "…bırakın."
-    },
-    "star": {
-      "title": "Parler ücretsiz",
-      "subtitle": "Açık kaynaklıdır ve kullanmak hiçbir şeye mal olmaz. Yalnızca seçtiğiniz hizmete, onun fiyatları üzerinden doğrudan ödeme yaparsınız.",
-      "subtitleLocal": "Açık kaynaklıdır ve hiçbir şeye mal olmaz; bu bilgisayarda yazıya dökmek de ücretsizdir.",
-      "ask": "Sizden tek bir şey istiyoruz: GitHub'da bir yıldız. Böylece başkaları da Parler'den haberdar olur ve proje büyür. Bizim için çok değerli.",
-      "star": "GitHub'da yıldız ver",
-      "later": "Belki sonra",
-      "thanks": "Teşekkürler! Gerçekten çok yardımcı oluyor.",
-      "button": "Star"
     },
     "try": {
       "title": "İlk dikteniz",
@@ -281,10 +211,6 @@
     "timeout": "{provider} çok geç yanıt verdi.",
     "rejected": "{provider} bir hata döndürdü ({status}): {message}",
     "invalidResponse": "{provider} beklenmeyen bir yanıt gönderdi.",
-    "signedOut": "Bu bilgisayarda {provider} oturumu açık değil. Dikte etmeye devam etmek için oturum açın.",
-    "subscriptionRequired": "{provider} aboneliğiniz etkin değil. Dikte etmeye devam etmek için bir plan seçin.",
-    "fairUseDay": "{provider} için bugünkü adil kullanım sınırına ulaştınız. {time} itibarıyla yeniden dikte edebilirsiniz.",
-    "fairUseMonth": "{provider} için bu ayın adil kullanım sınırına ulaştınız. {date} itibarıyla yeniden dikte edebilirsiniz.",
     "modelMissing": "Bu bilgisayarda yazıya döken model henüz indirilmedi. Dikte etmek için modeli indirin.",
     "localFailed": "Bu bilgisayarda yazıya dökme başarısız oldu: {detail}",
     "microphone": "Mikrofon kullanılamadı: {detail}",
@@ -312,10 +238,6 @@
     "timeout": "Yanıt çok gecikti",
     "rejected": "Hizmet hatası",
     "invalidResponse": "Hizmet hatası",
-    "signedOut": "Oturum açık değil",
-    "subscriptionRequired": "Plan etkin değil",
-    "fairUseDay": "Günlük sınıra ulaşıldı",
-    "fairUseMonth": "Aylık sınıra ulaşıldı",
     "modelMissing": "Model indirilmedi",
     "localFailed": "Yazıya dökülemedi",
     "microphone": "Mikrofon kullanılamıyor",
@@ -342,7 +264,9 @@
       "model": "Model",
       "modelHint": "Listeden birini seçin ya da hizmetin sunduğu herhangi bir modelin adını yazın.",
       "baseUrl": "Sunucu adresi",
-      "baseUrlHint": "/v1 dahil, /audio/transcriptions hariç."
+      "baseUrlHint": "/v1 dahil, /audio/transcriptions hariç.",
+      "live": "Kayıt sırasında yazıya dök",
+      "liveHint": "Ses kayıt sırasında Magpie’ye parçalar hâlinde gönderilir. Her parça bir istek kullanır. İptal ederseniz sonraki yüklemeler durur."
     },
     "shortcut": {
       "title": "Kısayol",
@@ -410,19 +334,7 @@
       "version": "Sürüm {version}",
       "source": "Kaynak kodu",
       "thanks": "MIT lisansıyla ücretsiz ve açık kaynak. Mikrofon kaydı ve masaüstü entegrasyonunun bir kısmı Handy projesinden gelir. Bu bilgisayarda yazıya dökme transcribe.cpp üzerinde çalışır; NVIDIA ve Moondream'in Parakeet Ultra (CC BY 4.0) modelini ve OpenAI'ın Whisper modelini kullanır.",
-      "log": {
-        "open": "Bir sorun mu var? Günlüğü gönder",
-        "placeholder": "Ne oldu? (isteğe bağlı)",
-        "placeholderEmail": "Ne oldu? Yanıt almak isterseniz e-posta adresinizi ekleyin.",
-        "privacy": "Parler sürümünü, sistem bilgilerinizi ve teknik günlüğü gönderir. Dikteleriniz ve anahtarlarınız asla dahil edilmez.",
-        "replyTo": "{email} adresine yanıt vereceğiz.",
-        "send": "Gönder",
-        "sending": "Gönderiliyor…",
-        "sent": "Gönderildi, teşekkürler. Referans numaranız: {reference}.",
-        "failed": "Gönderilemedi. Bağlantınızı kontrol edin ya da dosyayı bir e-postaya ekleyip {email} adresine gönderin.",
-        "tooMany": "Son bir saatte günlük zaten birkaç kez gönderildi. Daha sonra yeniden deneyin.",
-        "showFile": "Dosyayı göster"
-      }
+      "showLog": "Yerel günlüğü göster"
     }
   },
   "updates": {

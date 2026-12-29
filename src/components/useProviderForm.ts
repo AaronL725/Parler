@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useT } from "../i18n/context";
-import { api, modelFor, type Settings, type TranscribeError } from "../lib/api";
+import { api, MAGPIE, modelFor, type Settings, type TranscribeError } from "../lib/api";
 import { describeProblem } from "../lib/problems";
 import { useParler } from "../state";
 
@@ -17,13 +17,16 @@ export function useProviderForm() {
   const { settings, provider, update } = useParler();
   const [key, setKey] = useState("");
   const [model, setModel] = useState("");
-  const [baseUrl, setBaseUrl] = useState(settings.customBaseUrl);
+  const magpie = settings.provider === MAGPIE;
+  const urlField = magpie ? "magpieBaseUrl" : "customBaseUrl";
+  const [baseUrl, setBaseUrl] = useState(settings[urlField]);
   const [check, setCheck] = useState<Check>({ state: "idle" });
 
   const providerId = provider?.id ?? "";
   // Switching service shows that service's own key and model.
   useEffect(() => {
     setKey(settings.apiKeys[providerId] ?? "");
+    setBaseUrl(settings[urlField]);
     setModel(provider ? modelFor(settings, provider) : "");
     setCheck({ state: "idle" });
   }, [providerId]);
@@ -32,7 +35,7 @@ export function useProviderForm() {
     ...settings,
     apiKeys: { ...settings.apiKeys, [providerId]: (overrides.key ?? key).trim() },
     models: { ...settings.models, [providerId]: (overrides.model ?? model).trim() },
-    customBaseUrl: baseUrl.trim(),
+    [urlField]: baseUrl.trim(),
   });
 
   const save = (overrides: { key?: string; model?: string } = {}) => {
@@ -41,14 +44,18 @@ export function useProviderForm() {
     return update({
       apiKeys: next.apiKeys,
       models: next.models,
-      customBaseUrl: next.customBaseUrl,
+      [urlField]: next[urlField],
     });
   };
 
   /** Saves, then sends the service half a second of silence. */
   const verify = async (overrides: { key?: string } = {}) => {
+    const failure = await save(overrides);
+    if (failure) {
+      setCheck({ state: "failed", message: t("settings.saveFailed", { error: failure }) });
+      return false;
+    }
     setCheck({ state: "checking" });
-    await save(overrides);
     try {
       await api.testProvider(draft(overrides));
       setCheck({ state: "ok" });
@@ -71,12 +78,18 @@ export function useProviderForm() {
       setCheck({ state: "idle" });
     },
     model,
-    setModel,
+    setModel: (value: string) => {
+      setModel(value);
+      setCheck({ state: "idle" });
+    },
     baseUrl,
-    setBaseUrl,
+    setBaseUrl: (value: string) => {
+      setBaseUrl(value);
+      setCheck({ state: "idle" });
+    },
     check,
     save,
     verify,
-    needsKey: (provider?.requiresApiKey ?? false) && !key.trim(),
+    incomplete: (provider?.requiresApiKey && !key.trim()) || ((magpie || providerId === "custom") && !baseUrl.trim()),
   };
 }

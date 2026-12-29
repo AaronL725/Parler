@@ -5,14 +5,10 @@ import {
   Check,
   Clock,
   Download,
-  Heart,
-  KeyRound,
   Laptop,
-  LoaderCircle,
   Mic,
   PersonStanding,
   RotateCw,
-  Star,
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState, type ReactNode } from "react";
@@ -22,19 +18,15 @@ import {
   requestAccessibilityPermission,
   requestMicrophonePermission,
 } from "tauri-plugin-macos-permissions-api";
-import { AccountStatus, PlanButton, SignInWaiting, signInTrouble } from "../components/Cloud";
 import { KeysSentence } from "../components/KeysSentence";
 import { LocalBanner, LocalModelCard, LocalModelSelect } from "../components/LocalModel";
 import { useLocalModels, useSize } from "../components/useLocalModels";
 import { ShortcutField, useGlobeConflict } from "../components/ShortcutField";
-import { ProviderMark } from "../components/ProviderMark";
 import { useKeycaps } from "../components/useKeycaps";
-import { useCloudSignIn } from "../components/useCloudSignIn";
 import { useProviderForm } from "../components/useProviderForm";
 import { useT } from "../i18n/context";
-import { api, CLOUD, LOCAL } from "../lib/api";
+import { api, LOCAL, MAGPIE } from "../lib/api";
 import { FN, isSingleKey } from "../lib/shortcut";
-import { needsPlan } from "../lib/cloud";
 import { lookOf, providerName } from "../lib/look";
 import { describeProblem } from "../lib/problems";
 import { useParler } from "../state";
@@ -59,16 +51,12 @@ import {
   KeyScene,
   LocalScene,
   PermissionsScene,
-  GitHubMark,
   ShortcutScene,
-  SignInScene,
-  StarScene,
   WelcomeScene,
 } from "./visuals";
 
-type Step = "welcome" | "provider" | "key" | "permissions" | "shortcut" | "star" | "try";
+type Step = "welcome" | "provider" | "key" | "permissions" | "shortcut" | "try";
 
-const REPOSITORY = "https://github.com/Synapsr/Parler";
 
 interface Nav {
   index: number;
@@ -85,9 +73,6 @@ export function Onboarding() {
     "key",
     ...(info.platform === "macos" ? (["permissions"] as Step[]) : []),
     "shortcut",
-    // With their own key or on this computer, Parler costs nothing: one
-    // moment to ask for a star.
-    ...(settings.provider !== CLOUD ? (["star"] as Step[]) : []),
     "try",
   ];
   const [index, setIndex] = useState(0);
@@ -104,17 +89,12 @@ export function Onboarding() {
     case "provider":
       return <ProviderStep nav={nav} />;
     case "key":
-      // Parler Cloud needs no key: the person signs in instead. On this
-      // computer, the model downloads.
-      if (settings.provider === CLOUD) return <SignInStep nav={nav} />;
       if (settings.provider === LOCAL) return <LocalStep nav={nav} />;
       return <KeyStep nav={nav} />;
     case "permissions":
       return <PermissionsStep nav={nav} />;
     case "shortcut":
       return <ShortcutStep nav={nav} />;
-    case "star":
-      return <StarStep nav={nav} />;
     case "try":
       return <TryStep nav={nav} />;
   }
@@ -224,129 +204,52 @@ function WelcomeStep({ nav }: { nav: Nav }) {
 function ProviderStep({ nav }: { nav: Nav }) {
   const { t } = useT();
   const { settings, providers, provider, update } = useParler();
-  // Parler Cloud is the suggested path; this computer and the services that
-  // take your own key wait behind two quiet links.
-  const [own, setOwn] = useState(settings.provider !== CLOUD && settings.provider !== LOCAL);
-  const others = providers.filter((p) => p.id !== CLOUD && p.id !== LOCAL);
-  const cloud = providers.find((p) => p.id === CLOUD);
-  const local = providers.find((p) => p.id === LOCAL);
-
-  const chooseOwn = () => {
-    setOwn(true);
-    if (!others.some((p) => p.id === settings.provider) && others[0]) update({ provider: others[0].id });
-  };
-  const chooseCloud = () => {
-    setOwn(false);
-    update({ provider: CLOUD });
-  };
-  // Straight to the download: that step says what it means.
+  const others = providers.filter((p) => p.id !== LOCAL);
   const chooseLocal = () => {
     update({ provider: LOCAL });
     nav.next();
   };
-  const startTrial = () => {
-    if (settings.provider !== CLOUD) update({ provider: CLOUD });
-    nav.next();
-  };
-  const link = "inline-flex items-center gap-1.5 text-[13px] font-medium text-text-2 hover:text-text";
-  const offering = !own && cloud;
-  const shown = offering ? cloud : provider;
-
-  const localLink = local && (
-    <button type="button" onClick={chooseLocal} className={link}>
-      <Laptop className="size-3.5 text-text-3" />
-      {t("onboarding.provider.local")}
-      <ArrowRight className="size-3.5" />
-    </button>
-  );
 
   return (
     <StepLayout
       nav={nav}
-      scene={<FlowScene providerId={shown?.id ?? settings.provider} providerLabel={providerName(shown, t)} />}
+      scene={<FlowScene providerId={provider?.id ?? settings.provider} providerLabel={providerName(provider, t)} />}
       footer={
-        <Button variant="primary" size="lg" onClick={offering ? startTrial : nav.next}>
-          {offering ? t("onboarding.provider.startTrial") : t("common.continue")}
+        <Button variant="primary" size="lg" onClick={nav.next}>
+          {t("common.continue")}
           <ArrowRight className="size-4" />
         </Button>
       }
     >
-      {!offering ? (
-        <div key="own">
-          <Title title={t("onboarding.provider.title")} subtitle={t("onboarding.provider.subtitle")} />
-          <div className="flex flex-col gap-1.5" role="radiogroup">
-            {others.map((p, i) => {
-              const look = lookOf(p.id);
-              return (
-                <ChoiceCard
-                  key={p.id}
-                  icon={look.icon}
-                  tint={look.tint}
-                  title={providerName(p, t)}
-                  description={t(`providers.${p.id}`)}
-                  badge={p.id === "groq" ? t("providers.recommended") : undefined}
-                  selected={p.id === settings.provider}
-                  onSelect={() => update({ provider: p.id })}
-                  delay={60 + i * 50}
-                />
-              );
-            })}
-          </div>
-          <div className="rise mt-4 flex flex-wrap gap-x-5 gap-y-2.5" style={{ animationDelay: "260ms" }}>
-            {cloud && (
-              <button type="button" onClick={chooseCloud} className={link}>
-                <ArrowLeft className="size-3.5" />
-                {t("onboarding.provider.useCloud")}
-              </button>
-            )}
-            {localLink}
-          </div>
-        </div>
-      ) : (
-        <div key="cloud">
-          <Title title={t("onboarding.provider.cloudTitle")} subtitle={t("onboarding.provider.cloudSubtitle")} />
-          <CloudOffer label={cloud.label} />
-          {/* The two other ways, side by side in weight. */}
-          <div className="rise mt-5 flex flex-col items-start gap-2.5" style={{ animationDelay: "160ms" }}>
-            {localLink}
-            <button type="button" onClick={chooseOwn} className={link}>
-              <KeyRound className="size-3.5 text-text-3" />
-              {t("onboarding.provider.ownKey")}
-              <ArrowRight className="size-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
+      <Title title={t("onboarding.provider.title")} subtitle={t("onboarding.provider.subtitle")} />
+      <div className="flex flex-col gap-1.5" role="radiogroup">
+        {others.map((p, i) => {
+          const look = lookOf(p.id);
+          return (
+            <ChoiceCard
+              key={p.id}
+              icon={look.icon}
+              tint={look.tint}
+              title={providerName(p, t)}
+              description={t(`providers.${p.id}`)}
+              badge={p.id === MAGPIE ? t("providers.recommended") : undefined}
+              selected={p.id === settings.provider}
+              onSelect={() => update({ provider: p.id })}
+              delay={60 + i * 50}
+            />
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        onClick={chooseLocal}
+        className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-text-2 hover:text-text"
+      >
+        <Laptop className="size-3.5 text-text-3" />
+        {t("onboarding.provider.local")}
+        <ArrowRight className="size-3.5" />
+      </button>
     </StepLayout>
-  );
-}
-
-/** Parler Cloud, chosen for you: what it is, and the trial first. */
-function CloudOffer({ label }: { label: string }) {
-  const { t } = useT();
-  return (
-    <div
-      className="rise rounded-card bg-surface p-5 shadow-[0_0_0_2px_var(--text),0_10px_24px_-14px_rgb(0_0_0/0.35)]"
-      style={{ animationDelay: "60ms" }}
-    >
-      <div className="flex items-center gap-3.5">
-        <ProviderMark providerId={CLOUD} />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-[14.5px] font-semibold text-text">
-            {label}
-            <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text">
-              {t("providers.recommended")}
-            </span>
-          </div>
-          <div className="text-[12.5px] text-text-3">{t("providers.cloud")}</div>
-        </div>
-      </div>
-      <div className="mt-4 border-t border-border pt-4">
-        <div className="font-display text-[30px] leading-none text-text">{t("onboarding.provider.trial")}</div>
-        <p className="mt-2 text-[13.5px] text-text-2">{t("onboarding.provider.trialThen")}</p>
-        <p className="mt-1 text-[12.5px] text-text-3">{t("onboarding.provider.trialTerms")}</p>
-      </div>
-    </div>
   );
 }
 
@@ -363,6 +266,7 @@ function KeyStep({ nav }: { nav: Nav }) {
   const provider = form.provider;
   if (!provider) return null;
   const custom = provider.id === "custom";
+  const magpie = provider.id === MAGPIE;
   const label = providerName(provider, t);
 
   const proceed = async () => {
@@ -380,7 +284,7 @@ function KeyStep({ nav }: { nav: Nav }) {
           size="lg"
           onClick={proceed}
           busy={form.check.state === "checking"}
-          disabled={form.needsKey}
+          disabled={form.incomplete}
         >
           {t("common.continue")}
           <ArrowRight className="size-4" />
@@ -389,16 +293,18 @@ function KeyStep({ nav }: { nav: Nav }) {
     >
       <Title
         title={custom ? t("onboarding.key.customTitle") : t("onboarding.key.title", { provider: label })}
-        subtitle={custom ? t("onboarding.key.customSubtitle") : t("onboarding.key.subtitle", { provider: label })}
+        subtitle={magpie ? t("settings.transcription.baseUrlHint") : custom ? t("onboarding.key.customSubtitle") : t("onboarding.key.subtitle", { provider: label })}
       />
 
-      {custom ? (
+      {custom || magpie ? (
         <div className="mb-3">
           <Input
             value={form.baseUrl}
             onChange={(e) => form.setBaseUrl(e.target.value)}
             onBlur={() => form.save()}
-            placeholder="http://localhost:8000/v1"
+            aria-label={t("settings.transcription.baseUrl")}
+            placeholder={magpie ? "https://magpie.example.com/v1" : "http://localhost:8000/v1"}
+            autoFocus
             className="font-mono text-[13px]"
           />
         </div>
@@ -427,6 +333,7 @@ function KeyStep({ nav }: { nav: Nav }) {
           value={form.key}
           onChange={(e) => form.setKey(e.target.value)}
           onPaste={(e) => {
+            if (magpie || custom) return;
             // A pasted key is checked right away.
             const pasted = e.clipboardData.getData("text").trim();
             if (pasted) {
@@ -438,7 +345,7 @@ function KeyStep({ nav }: { nav: Nav }) {
           onBlur={() => form.save()}
           placeholder={custom ? t("settings.transcription.apiKeyOptional") : t("onboarding.key.placeholder")}
           className="h-12 font-mono text-[14px]"
-          autoFocus={!custom}
+          autoFocus={!custom && !magpie}
         />
         {form.check.state === "ok" && (
           <Banner tone="success">
@@ -504,115 +411,6 @@ function LocalStep({ nav }: { nav: Nav }) {
               </Field>
             </Disclosure>
           </div>
-        </div>
-      )}
-    </StepLayout>
-  );
-}
-
-/** Parler Cloud: sign in with the browser instead of pasting a key. */
-function SignInStep({ nav }: { nav: Nav }) {
-  const { t } = useT();
-  const { cloud, providers } = useParler();
-  const signIn = useCloudSignIn();
-  const { state } = signIn;
-  const account = state.phase === "approved" ? state.account : cloud.account;
-  const connected = cloud.signedIn || state.phase === "approved";
-  const trouble = signInTrouble(signIn, t);
-
-  // Signed in with a plan: carry on once the person has seen it worked.
-  useEffect(() => {
-    if (state.phase !== "approved" || needsPlan(state.account)) return;
-    const timer = setTimeout(nav.next, 2600);
-    return () => clearTimeout(timer);
-  }, [state]);
-
-  const cloudUrl = providers.find((p) => p.id === CLOUD)?.baseUrl ?? "https://cloud.parler.synapsr.io";
-  const host = (url: string) => {
-    try {
-      return new URL(url).host;
-    } catch {
-      return url;
-    }
-  };
-  const begun = state.phase === "waiting" || state.phase === "approved" ? state.start : null;
-  const scene = (
-    <SignInScene
-      stage={connected ? "linked" : begun ? "waiting" : "idle"}
-      code={begun?.userCode}
-      deviceName={begun?.deviceName}
-      host={host(begun?.verificationUrl ?? cloudUrl)}
-    />
-  );
-
-  let footer;
-  if (connected) {
-    footer = (
-      <Button variant="primary" size="lg" onClick={nav.next}>
-        {t("common.continue")}
-        <ArrowRight className="size-4" />
-      </Button>
-    );
-  } else if (state.phase === "waiting") {
-    footer = (
-      <Button variant="primary" size="lg" disabled>
-        {t("common.continue")}
-        <ArrowRight className="size-4" />
-      </Button>
-    );
-  } else {
-    footer = (
-      <Button variant="primary" size="lg" onClick={signIn.start} busy={state.phase === "starting"}>
-        {trouble ? t("problems.retry") : t("cloud.start")}
-        <ArrowUpRight className="size-4" />
-      </Button>
-    );
-  }
-
-  return (
-    <StepLayout nav={nav} scene={scene} footer={footer}>
-      <Title title={t("onboarding.signIn.title")} subtitle={t("onboarding.signIn.subtitle")} />
-
-      {connected ? (
-        account ? (
-          <div className="rise">
-            <Banner
-              tone={needsPlan(account) ? "warning" : "success"}
-              actions={needsPlan(account) ? <PlanButton account={account} /> : undefined}
-            >
-              <span className="flex flex-col gap-1">
-                <span className="font-medium">{t("cloud.connected", { email: account.email })}</span>
-                <AccountStatus account={account} />
-              </span>
-            </Banner>
-          </div>
-        ) : (
-          // Offline, the account can wait: being signed in is what counts here.
-          cloud.loading && (
-            <p className="flex items-center gap-2 text-[13.5px] text-text-3" role="status">
-              <LoaderCircle className="size-4 animate-spin" />
-              {t("cloud.loading")}
-            </p>
-          )
-        )
-      ) : state.phase === "waiting" ? (
-        <SignInWaiting signIn={signIn} />
-      ) : (
-        <div className="flex flex-col gap-5">
-          <ol className="rise flex flex-col gap-3" style={{ animationDelay: "60ms" }}>
-            {(["step1", "step2", "step3"] as const).map((step, i) => (
-              <li key={step} className="flex items-center gap-3 text-[14px] text-text">
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-text text-[12px] font-semibold text-surface">
-                  {i + 1}
-                </span>
-                {t(`cloud.${step}`)}
-              </li>
-            ))}
-          </ol>
-          <p className="rise text-[13px] text-text-3" style={{ animationDelay: "120ms" }}>
-            {t("cloud.price")}
-          </p>
-          {trouble && <Banner tone={state.phase === "expired" ? "warning" : "error"}>{trouble}</Banner>}
         </div>
       )}
     </StepLayout>
@@ -757,62 +555,6 @@ function ShortcutStep({ nav }: { nav: Nav }) {
   );
 }
 
-/** Your own key: Parler costs nothing, and asks for one thing, a star. */
-function StarStep({ nav }: { nav: Nav }) {
-  const { t } = useT();
-  const { settings } = useParler();
-  const [starred, setStarred] = useState(false);
-  const [stars, setStars] = useState<number | null>(null);
-
-  // A live count when GitHub answers; the scene does without otherwise.
-  useEffect(() => {
-    api
-      .githubStars()
-      .then(setStars)
-      .catch(() => {});
-  }, []);
-
-  const star = () => {
-    openUrl(REPOSITORY).catch(() => {});
-    setStarred(true);
-  };
-
-  return (
-    <StepLayout
-      nav={nav}
-      scene={<StarScene stars={stars} />}
-      footer={
-        <Button variant={starred ? "primary" : "ghost"} size="lg" onClick={nav.next}>
-          {starred ? t("common.continue") : t("onboarding.star.later")}
-          <ArrowRight className="size-4" />
-        </Button>
-      }
-    >
-      <Title
-        title={t("onboarding.star.title")}
-        subtitle={t(settings.provider === LOCAL ? "onboarding.star.subtitleLocal" : "onboarding.star.subtitle")}
-      />
-      <p className="rise max-w-[40ch] text-[14.5px] leading-relaxed text-text" style={{ animationDelay: "60ms" }}>
-        {t("onboarding.star.ask")}
-      </p>
-      <div className="rise mt-6" style={{ animationDelay: "120ms" }}>
-        {starred ? (
-          <p className="flex items-center gap-1.5 text-[14px] font-medium text-success">
-            <Heart className="size-4" />
-            {t("onboarding.star.thanks")}
-          </p>
-        ) : (
-          <Button variant="primary" size="lg" onClick={star}>
-            <GitHubMark className="size-4" />
-            {t("onboarding.star.star")}
-            <Star className="size-4" />
-          </Button>
-        )}
-      </div>
-    </StepLayout>
-  );
-}
-
 /** One line that needs the person, ending with the link that fixes it. */
 function Notice({ text, action, onAction }: { text: string; action: string; onAction: () => void }) {
   return (
@@ -831,8 +573,8 @@ function Notice({ text, action, onAction }: { text: string; action: string; onAc
 }
 
 function TryStep({ nav }: { nav: Nav }) {
-  const { t, locale } = useT();
-  const { settings, status, update, cloud } = useParler();
+  const { t } = useT();
+  const { settings, status, update } = useParler();
   const toKeys = useKeycaps();
   const local = useLocalModels();
   const [text, setText] = useState("");
@@ -841,10 +583,9 @@ function TryStep({ nav }: { nav: Nav }) {
   const waiting = settings.provider === LOCAL && local.chosen !== undefined && local.chosen.state.state !== "ready";
   const problem =
     status.problem && status.state === "idle" && !waiting
-      ? describeProblem(status.problem, t("providers.customName"), locale)
+      ? describeProblem(status.problem, t("providers.customName"))
       : null;
   const finish = () => update({ onboarded: true });
-  const manageUrl = cloud.account?.manageUrl ?? problem?.manageUrl;
 
   return (
     <StepLayout
@@ -895,14 +636,7 @@ function TryStep({ nav }: { nav: Nav }) {
         )}
         {waiting && !done && <LocalBanner local={local} trying />}
         {problem && !done && (
-          <Banner
-            tone="error"
-            actions={
-              problem.manageUrl && manageUrl ? (
-                <PlanButton account={{ status: cloud.account?.status ?? "none", manageUrl }} />
-              ) : undefined
-            }
-          >
+          <Banner tone="error">
             {t(problem.key, problem.params)}
           </Banner>
         )}

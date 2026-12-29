@@ -51,7 +51,7 @@ const GPU_OFF: &str = "local-gpu-off";
 /// A model unused this long is let go, freeing its memory.
 const IDLE_UNLOAD: Duration = Duration::from_secs(15 * 60);
 const IDLE_CHECK: Duration = Duration::from_secs(30);
-/// Progress events, at most this often (like updates.rs).
+/// Progress events, at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// No byte for this long and the download is given up, keeping what came.
@@ -327,13 +327,16 @@ async fn fetch(
     if let Some(dir) = dest.parent() {
         fs::create_dir_all(dir).map_err(DownloadError::io)?;
     }
-    let client = reqwest::Client::builder()
+    let client = reqwest::Client::builder();
+    #[cfg(test)]
+    let client = client.no_proxy();
+    let client = client
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .user_agent(concat!(
             "Parler/",
             env!("CARGO_PKG_VERSION"),
-            " (+https://github.com/Synapsr/Parler)"
+            " (+https://github.com/AaronL725/Parler)"
         ))
         .build()
         .map_err(|e| DownloadError::other(e.to_string()))?;
@@ -972,26 +975,6 @@ pub async fn backend() -> Option<Backend> {
         .await
         .ok()
         .flatten()
-}
-
-/// Facts for a report to support: the model picked and where it runs.
-pub fn report_fields(settings: &Settings) -> Vec<(&'static str, String)> {
-    let Some(local) = get() else {
-        return Vec::new();
-    };
-    let model = chosen(settings);
-    let mut fields = vec![
-        ("localModel", model.id.to_string()),
-        ("localModelReady", on_disk(&local.dir, model).to_string()),
-    ];
-    // Only once loaded: a report never loads a GPU driver.
-    if let Some((_, backend)) = lock(&local.loaded).clone() {
-        fields.push(("localBackend", backend.to_string()));
-    }
-    if !local.gpu.allowed() {
-        fields.push(("localGpu", "off".to_string()));
-    }
-    fields
 }
 
 /// Starts or resumes a download in the background.

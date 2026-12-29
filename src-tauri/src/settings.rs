@@ -50,12 +50,13 @@ pub struct Settings {
     /// Set once the first-run setup is done.
     pub onboarded: bool,
     pub provider: String,
-    /// API key per provider id. Parler Cloud's is the device token from
-    /// signing in, which only the backend writes.
+    /// API key per provider id.
     pub api_keys: HashMap<String, String>,
-    /// The service in use before Parler Cloud was picked, to go back to on
-    /// signing out. Kept by the backend.
+    // Read once when importing settings from the upstream app.
+    #[serde(skip_serializing)]
     pub provider_before_cloud: Option<String>,
+    pub magpie_base_url: String,
+    pub live_dictation: bool,
     /// Model per provider id; a provider without one uses its default.
     pub models: HashMap<String, String>,
     /// Base URL of the custom provider, the only editable one.
@@ -93,11 +94,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             onboarded: false,
-            // A first launch suggests Parler Cloud; a settings file always
-            // names its provider, so this never changes an existing setup.
-            provider: crate::cloud::ID.to_string(),
-            api_keys: HashMap::new(),
+            provider: crate::providers::MAGPIE.into(),
             provider_before_cloud: None,
+            magpie_base_url: String::new(),
+            live_dictation: false,
+            api_keys: HashMap::new(),
             models: HashMap::new(),
             custom_base_url: crate::providers::DEFAULT_CUSTOM_BASE_URL.to_string(),
             language: "auto".to_string(),
@@ -127,9 +128,8 @@ impl fmt::Debug for Settings {
             .field("onboarded", &self.onboarded)
             .field("provider", &self.provider)
             .field("api_keys_for", &keys)
-            .field("provider_before_cloud", &self.provider_before_cloud)
             .field("models", &self.models)
-            .field("custom_base_url", &self.custom_base_url)
+            .field("live_dictation", &self.live_dictation)
             .field("language", &self.language)
             .field("shortcut", &self.shortcut)
             .field("shortcut_mode", &self.shortcut_mode)
@@ -143,6 +143,40 @@ impl fmt::Debug for Settings {
     }
 }
 
+impl Settings {
+    fn migrate(&mut self) {
+        use crate::providers::{find, CUSTOM, MAGPIE, WARP_VOICE};
+        self.api_keys.remove("cloud");
+        self.models.remove("cloud");
+        let previous = self.provider_before_cloud.take();
+        if self.provider == "cloud" {
+            if let Some(id) = previous.filter(|id| find(id).is_some()) {
+                self.provider = id;
+            } else {
+                self.provider = MAGPIE.into();
+                self.onboarded = false;
+            }
+        }
+        if self.provider == CUSTOM
+            && self.magpie_base_url.is_empty()
+            && self
+                .models
+                .get(CUSTOM)
+                .is_some_and(|model| model.trim() == WARP_VOICE)
+            && self
+                .api_keys
+                .get(CUSTOM)
+                .is_some_and(|key| !key.trim().is_empty())
+            && !self.api_keys.contains_key(MAGPIE)
+        {
+            self.magpie_base_url = self.custom_base_url.clone();
+            self.api_keys
+                .insert(MAGPIE.into(), self.api_keys[CUSTOM].clone());
+            self.provider = MAGPIE.into();
+        }
+    }
+}
+
 pub struct SettingsStore {
     path: PathBuf,
     current: Mutex<Settings>,
@@ -153,7 +187,8 @@ impl SettingsStore {
     /// defaults rather than failing the launch; an unreadable one is moved
     /// aside first, so the next save can't erase the keys it may still hold.
     pub fn load(path: PathBuf) -> Self {
-        let current = read_or_set_aside(&path).unwrap_or_default();
+        let mut current = read_or_set_aside::<Settings>(&path).unwrap_or_default();
+        current.migrate();
         log::info!("Loaded settings: {current:?}");
         Self {
             path,
@@ -302,10 +337,31 @@ mod tests {
     }
 
     #[test]
-    fn a_first_launch_suggests_parler_cloud_but_keeps_existing_choices() {
-        assert_eq!(Settings::default().provider, crate::cloud::ID);
+    fn a_first_launch_suggests_magpie_but_keeps_existing_choices() {
+        assert_eq!(Settings::default().provider, crate::providers::MAGPIE);
         let existing: Settings = serde_json::from_str(r#"{"provider":"groq"}"#).unwrap();
         assert_eq!(existing.provider, "groq");
+    }
+
+    #[test]
+    fn restores_the_previous_service_and_imports_custom_warp_settings() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{
+            "provider":"cloud", "providerBeforeCloud":"custom", "onboarded":true,
+            "apiKeys":{"cloud":"obsolete","custom":"gateway"},
+            "models":{"custom":"warp-voice/wispr"}, "customBaseUrl":"https://example.org/v1"
+        }"#,
+        )
+        .unwrap();
+        s.migrate();
+        assert_eq!(s.provider, "magpie");
+        assert_eq!(s.api_keys["magpie"], "gateway");
+        assert_eq!(s.magpie_base_url, s.custom_base_url);
+        assert!(s.onboarded && !s.live_dictation);
+        assert!(!serde_json::to_string(&s).unwrap().contains("obsolete"));
+        s.provider = "custom".into();
+        s.migrate();
+        assert_eq!(s.provider, "custom");
     }
 
     /// A fresh directory for one test.

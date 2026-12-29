@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter};
 pub const SAMPLE_RATE: u32 = 16_000;
 /// 30 ms at 16 kHz: the chunk size the recorder delivers, and the frame size
 /// of the speech detection below.
-const FRAME: usize = 480;
+pub(crate) const FRAME: usize = 480;
 
 /// A 30 ms chunk whose loudest sample stays under -65 dBFS carries no
 /// signal. The peak rather than the average: noise peaks about 10 dB above
@@ -80,11 +80,12 @@ pub struct CaptureSink {
     events: Sender<crate::dictation::Event>,
     samples: Vec<f32>,
     watch: SignalWatch,
+    live: Option<crate::live::Live>,
 }
 
 impl CaptureSink {
-    pub fn into_samples(self) -> Vec<f32> {
-        self.samples
+    pub fn finish(self) -> (Vec<f32>, Option<crate::live::Live>) {
+        (self.samples, self.live)
     }
 }
 
@@ -95,6 +96,9 @@ impl Sink for CaptureSink {
         }
         let real = &chunk.samples[..chunk.valid_frames];
         self.samples.extend_from_slice(real);
+        if let Some(live) = &mut self.live {
+            live.push(&self.samples);
+        }
         // One level per 30 ms chunk drives the overlay's bars.
         let _ = self.app.emit_to("overlay", "parler://level", level(real));
         let id = self.id;
@@ -152,6 +156,7 @@ pub fn start(
     id: u64,
     device: Option<String>,
     events: &Sender<crate::dictation::Event>,
+    live: Option<crate::live::Live>,
 ) -> Result<Recorder<CaptureSink>, MicrophoneError> {
     let open = |device: Option<String>| {
         let failures = events.clone();
@@ -183,6 +188,7 @@ pub fn start(
             events: events.clone(),
             samples: Vec::with_capacity(SAMPLE_RATE as usize * 30),
             watch: SignalWatch::default(),
+            live,
         })
         .map_err(|e| e.error)?;
     Ok(recorder)
@@ -249,7 +255,7 @@ pub fn is_digital_silence(samples: &[f32]) -> bool {
     samples.len() >= SAMPLE_RATE as usize && peak(samples) <= DIGITAL_SILENCE
 }
 
-fn rms(samples: &[f32]) -> f32 {
+pub(crate) fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
