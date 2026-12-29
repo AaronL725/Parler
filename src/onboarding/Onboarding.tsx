@@ -15,7 +15,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   checkAccessibilityPermission,
   checkMicrophonePermission,
-  requestAccessibilityPermission,
   requestMicrophonePermission,
 } from "tauri-plugin-macos-permissions-api";
 import { KeysSentence } from "../components/KeysSentence";
@@ -422,6 +421,7 @@ type Permission = "microphone" | "accessibility";
 function PermissionsStep({ nav }: { nav: Nav }) {
   const { t } = useT();
   const [granted, setGranted] = useState({ microphone: false, accessibility: false });
+  const [showAccessPath, setShowAccessPath] = useState(false);
 
   // The user flips these in System Settings; keep checking.
   useEffect(() => {
@@ -439,7 +439,7 @@ function PermissionsStep({ nav }: { nav: Nav }) {
 
   const rows: { id: Permission; icon: typeof Mic; request: () => Promise<unknown> }[] = [
     { id: "microphone", icon: Mic, request: requestMicrophonePermission },
-    { id: "accessibility", icon: PersonStanding, request: requestAccessibilityPermission },
+    { id: "accessibility", icon: PersonStanding, request: api.openAccessibilitySettings },
   ];
   const all = granted.microphone && granted.accessibility;
 
@@ -465,7 +465,11 @@ function PermissionsStep({ nav }: { nav: Nav }) {
             <IconTile icon={icon} tint={id === "microphone" ? "red" : "blue"} />
             <div className="min-w-0 flex-1">
               <div className="text-[14.5px] font-semibold text-text">{t(`onboarding.permissions.${id}`)}</div>
-              <div className="text-[12.5px] text-text-3">{t(`onboarding.permissions.${id}Hint`)}</div>
+              <div className="text-[12.5px] text-text-3" aria-live="polite">
+                {id === "accessibility" && showAccessPath && !granted.accessibility
+                  ? `${t("onboarding.permissions.panel")} → ${t("onboarding.permissions.accessibility")} → Parler`
+                  : t(`onboarding.permissions.${id}Hint`)}
+              </div>
             </div>
             {granted[id] ? (
               <span className="inline-flex items-center gap-1 text-[13px] font-medium text-success">
@@ -473,7 +477,14 @@ function PermissionsStep({ nav }: { nav: Nav }) {
                 {t("onboarding.permissions.allowed")}
               </span>
             ) : (
-              <Button size="sm" variant="primary" onClick={() => request()}>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  if (id === "accessibility") setShowAccessPath(true);
+                  void request();
+                }}
+              >
                 {t("onboarding.permissions.allow")}
               </Button>
             )}
@@ -525,7 +536,7 @@ function ShortcutStep({ nav }: { nav: Nav }) {
           <Notice
             text={t("onboarding.shortcut.access")}
             action={t("problems.openAccessibility")}
-            onAction={() => requestAccessibilityPermission()}
+            onAction={api.openAccessibilitySettings}
           />
         )}
         {globeBusy && (

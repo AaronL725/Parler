@@ -224,6 +224,7 @@ pub fn run() {
             commands::delete_pending,
             commands::microphone_access,
             commands::open_microphone_settings,
+            commands::open_accessibility_settings,
             commands::set_tray_labels,
             commands::suspend_shortcut,
             commands::resume_shortcut,

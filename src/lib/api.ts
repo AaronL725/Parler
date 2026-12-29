@@ -233,6 +233,7 @@ export const api = {
   deletePending: (id: number) => invoke("delete_pending", { id }),
   microphoneAccess: () => invoke<MicrophoneAccess>("microphone_access"),
   openMicrophoneSettings: () => invoke("open_microphone_settings"),
+  openAccessibilitySettings: () => invoke("open_accessibility_settings"),
   setTrayLabels: (labels: TrayLabels) => invoke("set_tray_labels", { labels }),
   suspendShortcut: () => invoke("suspend_shortcut"),
   resumeShortcut: () => invoke("resume_shortcut"),

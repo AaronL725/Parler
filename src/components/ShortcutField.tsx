@@ -1,6 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
-import { requestAccessibilityPermission } from "tauri-plugin-macos-permissions-api";
 import { useT } from "../i18n/context";
 import { api } from "../lib/api";
 import {
@@ -167,7 +166,7 @@ function KeyHints({ fn, needsAccess }: { fn: boolean; needsAccess: boolean }) {
         <Hint
           text={t("problems.singleKey")}
           action={t("problems.openAccessibility")}
-          onAction={() => requestAccessibilityPermission()}
+          onAction={api.openAccessibilitySettings}
         />
       )}
       {globeBusy && (

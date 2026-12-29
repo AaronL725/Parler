@@ -3,7 +3,6 @@ import { ArrowRight, ArrowUpRight, Download, Gauge, RotateCw, Timer, Type } from
 import { LocalBanner } from "../components/LocalModel";
 import { useLocalModels, useSize, type LocalModels } from "../components/useLocalModels";
 import { usePercent, useUpdate, useUpdateError } from "../components/useUpdate";
-import { requestAccessibilityPermission } from "tauri-plugin-macos-permissions-api";
 import { joinSentences } from "../i18n";
 import { useT } from "../i18n/context";
 import { EmptyHistory, HistoryDays } from "../components/HistoryList";
@@ -164,7 +163,7 @@ function ProblemBanner({
             </Button>
           )}
           {problem.needsAccessibility && (
-            <Button size="sm" onClick={() => requestAccessibilityPermission()}>
+            <Button size="sm" onClick={api.openAccessibilitySettings}>
               {t("problems.openAccessibility")}
             </Button>
           )}

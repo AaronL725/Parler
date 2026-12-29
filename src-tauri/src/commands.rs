@@ -255,6 +255,21 @@ pub fn open_microphone_settings(app: AppHandle) {
     }
 }
 
+#[tauri::command]
+pub async fn open_accessibility_settings(app: AppHandle) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    // Asking puts Parler in the list, but macOS can suppress the prompt on repeat clicks.
+    tauri_plugin_macos_permissions::request_accessibility_permission().await;
+    if let Err(e) = app.opener().open_url(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        None::<&str>,
+    ) {
+        log::warn!("Could not open the Accessibility settings: {e}");
+    }
+}
+
 /// System Settings → Keyboard, where the 🌐 key's own action is chosen.
 #[tauri::command]
 pub fn open_keyboard_settings(app: AppHandle) {
