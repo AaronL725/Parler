@@ -1,6 +1,6 @@
 [package]
 name = "parler"
-version = "0.2.0"
+version = "0.2.1"
 description = "Speak, and your words appear wherever you type."
 authors = ["Synapsr"]
 license = "MIT"
