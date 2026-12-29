@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report this. Please search the [existing issues](https://github.com/Synapsr/Parler/issues) first.
-        **Security problem?** Don't post it here: email parler@synapsr.io (see [SECURITY.md](https://github.com/Synapsr/Parler/blob/main/SECURITY.md)).
+        Thanks for taking the time to report this. Please search the [existing issues](https://github.com/AaronL725/Parler/issues) first.
+        **Security problem?** Don't post it here: see [SECURITY.md](https://github.com/AaronL725/Parler/blob/main/SECURITY.md).
         **Never paste an API key.**
 
   - type: textarea

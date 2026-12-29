@@ -1,11 +1,11 @@
 [package]
 name = "parler"
-version = "0.1.8"
+version = "0.2.0"
 description = "Speak, and your words appear wherever you type."
 authors = ["Synapsr"]
 license = "MIT"
-repository = "https://github.com/Synapsr/Parler"
-homepage = "https://parler.synapsr.io"
+repository = "https://github.com/AaronL725/Parler"
+homepage = "https://github.com/AaronL725/Parler"
 keywords = ["dictation", "speech-to-text", "whisper", "voice-typing", "tauri"]
 categories = ["accessibility", "multimedia::audio"]
 edition = "2021"
@@ -21,6 +21,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
+tauri-plugin-updater = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-log = "2"
@@ -35,10 +36,13 @@ log = "0.4"
 # Microphone capture, resampled to 16 kHz mono. Extracted from Handy.
 handy-recorder = "0.1"
 hound = "3.5"
-reqwest = { version = "0.12", features = ["json", "multipart"] }
+reqwest = { version = "0.12", features = ["json", "multipart", "native-tls-alpn", "stream"] }
 arboard = "3"
 enigo = "0.6"
-tauri-plugin-updater = "2"
+bytes = "1"
+flate2 = "1"
+futures-util = "0.3"
+tokio = { version = "1", features = ["sync", "time"] }
 # Hashes a downloaded speech model before it is used (see local.rs).
 sha2 = "0.10"
 # The system's language, which picks the recommended speech model when the

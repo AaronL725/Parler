@@ -1,5 +1,5 @@
 //! Dictations that couldn't be sent, kept on this computer until they are.
-//! Parler transcribes in the cloud only: without this, a dropped network or
+//! Without this, a dropped network or
 //! quitting Parler would lose minutes of speech.
 //!
 //! Each one is two files under `<app data>/pending/`, readable by the user

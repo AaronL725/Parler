@@ -66,7 +66,6 @@ function Row({
   const reason = describeProblem(
     { kind: "transcription", error: unsent.error },
     t("providers.customName"),
-    locale,
   );
 
   return (

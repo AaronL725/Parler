@@ -11,12 +11,11 @@ export type Theme = "system" | "light" | "dark";
 export interface Settings {
   onboarded: boolean;
   provider: string;
-  /** Parler Cloud's entry is the device token, written by the backend only. */
   apiKeys: Record<string, string>;
-  /** Kept by the backend: the service to go back to on signing out. */
-  providerBeforeCloud?: string | null;
   models: Record<string, string>;
   customBaseUrl: string;
+  magpieBaseUrl: string;
+  liveDictation: boolean;
   language: string;
   vocabulary: string;
   shortcut: string;
@@ -50,17 +49,13 @@ export type TranscribeError =
   | { kind: "timeout"; provider: string }
   | { kind: "rejected"; provider: string; status: number; message: string }
   | { kind: "invalidResponse"; provider: string }
-  | { kind: "signedOut"; provider: string }
-  | { kind: "subscriptionRequired"; provider: string; manageUrl: string }
-  | { kind: "fairUseDay"; provider: string }
-  | { kind: "fairUseMonth"; provider: string }
   /** Transcribing on this computer: the chosen model isn't downloaded. */
   | { kind: "modelMissing"; provider: string }
   /** Transcribing on this computer: the engine itself failed. */
   | { kind: "localFailed"; provider: string; detail: string };
 
-/** The provider id of Parler Cloud, the plan that replaces an API key. */
-export const CLOUD = "cloud";
+
+export const MAGPIE = "magpie";
 
 /** The provider id of transcription on this computer. */
 export const LOCAL = "local";
@@ -103,42 +98,6 @@ export interface LocalModel {
   /** What the loaded model runs on ("Metal · Apple M4", "Vulkan · AMD Radeon 780M", "CPU"); `null` when not loaded. */
   backend?: string | null;
 }
-
-export type CloudStatus = "none" | "trialing" | "active" | "past_due" | "canceled" | "unknown";
-
-export interface CloudAccount {
-  email: string;
-  status: CloudStatus;
-  plan: "monthly" | "yearly" | string | null;
-  trialEndsAt: string | null;
-  renewsAt: string | null;
-  cancelAtPeriodEnd: boolean;
-  usage: {
-    daySeconds: number;
-    monthSeconds: number;
-    dayLimitSeconds: number;
-    monthLimitSeconds: number;
-  };
-  manageUrl: string;
-}
-
-/** A sign-in in progress: the code to check and the page it was opened on. */
-export interface DeviceStart {
-  deviceCode: string;
-  userCode: string;
-  verificationUrl: string;
-  /** Seconds. */
-  expiresIn: number;
-  /** Seconds between polls. */
-  interval: number;
-  deviceName: string;
-}
-
-export type SignInPoll =
-  | { status: "pending" }
-  | { status: "approved"; account: CloudAccount }
-  | { status: "denied" }
-  | { status: "expired" };
 
 export type UpdateError =
   | { kind: "offline" }
@@ -217,11 +176,9 @@ export interface TrayLabels {
   toggle: string;
   copyLast: string;
   history: string;
-  quit: string;
-  /** "Update to Parler {version}": the backend fills in the version. */
   update: string;
-  /** "Updating to Parler {version}…". */
   updating: string;
+  quit: string;
 }
 
 export interface AppInfo {
@@ -243,9 +200,6 @@ export interface OverlayEvent {
   problem: Problem | null;
 }
 
-/** Why the log couldn't be sent to support. */
-export type SendLogError = "offline" | "tooMany" | "failed";
-
 export type OverlayHint = "escapeAgain" | "noSound";
 
 /** A short message on the pill while the dictation goes on. */
@@ -265,12 +219,6 @@ export const api = {
   getProviders: () => invoke<Provider[]>("get_providers"),
   testProvider: (settings: Settings) =>
     invoke<null>("test_provider", { settings }),
-  cloudSignInStart: () => invoke<DeviceStart>("cloud_sign_in_start"),
-  cloudSignInPoll: (deviceCode: string) =>
-    invoke<SignInPoll>("cloud_sign_in_poll", { deviceCode }),
-  /** `null` when this computer isn't signed in. */
-  cloudAccount: () => invoke<CloudAccount | null>("cloud_account"),
-  cloudSignOut: () => invoke<Settings>("cloud_sign_out"),
   listMicrophones: () => invoke<Microphone[]>("list_microphones"),
   getHistory: () => invoke<HistoryEntry[]>("get_history"),
   getStats: () => invoke<Stats>("get_stats"),
@@ -294,11 +242,7 @@ export const api = {
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   checkForUpdate: () => invoke<UpdateStatus>("check_for_update"),
   installUpdate: () => invoke<null>("install_update"),
-  /** Sends the log to support; the reference to quote. Rejects with a `SendLogError`. */
-  sendDiagnostics: (note: string) => invoke<string>("send_diagnostics", { note }),
   revealLog: () => invoke<null>("reveal_log"),
-  /** Parler's stars on GitHub; `null` offline. */
-  githubStars: () => invoke<number | null>("github_stars"),
   localModels: () => invoke<LocalModel[]>("local_models"),
   /** Starts or resumes a download in the background; progress arrives as events. */
   downloadLocalModel: (id: LocalModelId) => invoke<null>("download_local_model", { id }),
@@ -310,9 +254,6 @@ export const api = {
 };
 
 export const events = {
-  /** The backend changed the settings (Parler Cloud sign-in or sign-out). */
-  settings: (handler: (settings: Settings) => void): Promise<UnlistenFn> =>
-    listen<Settings>("parler://settings", (e) => handler(e.payload)),
   update: (handler: (status: UpdateStatus) => void): Promise<UnlistenFn> =>
     listen<UpdateStatus>("parler://update", (e) => handler(e.payload)),
   status: (handler: (status: Status) => void): Promise<UnlistenFn> =>

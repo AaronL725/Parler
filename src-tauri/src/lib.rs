@@ -1,9 +1,8 @@
 mod audio;
-mod cloud;
 mod commands;
-mod diagnostics;
 mod dictation;
 mod history;
+mod live;
 mod local;
 #[cfg(target_os = "macos")]
 mod modifier_key;
@@ -66,7 +65,7 @@ fn hide_main_window(window: &tauri::Window) {
     }
 }
 
-/// Panics reach the log, and so a report to support, as well as stderr; a
+/// Panics reach the log as well as stderr; a
 /// panic before the log plugin starts only reaches stderr.
 fn log_panics() {
     let previous = std::panic::take_hook();
@@ -144,9 +143,6 @@ pub fn run() {
                     }
                 }
             }
-            if cloud::base_url() != cloud::DEFAULT_URL {
-                log::info!("Parler Cloud at {}", cloud::base_url());
-            }
             let config_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?;
             app.manage(SettingsStore::load(config_dir.join("settings.json")));
@@ -210,10 +206,6 @@ pub fn run() {
             commands::save_settings,
             commands::get_providers,
             commands::test_provider,
-            commands::cloud_sign_in_start,
-            commands::cloud_sign_in_poll,
-            commands::cloud_account,
-            commands::cloud_sign_out,
             commands::local_models,
             commands::download_local_model,
             commands::cancel_local_model_download,
@@ -237,12 +229,10 @@ pub fn run() {
             commands::resume_shortcut,
             commands::globe_key,
             commands::open_keyboard_settings,
-            commands::github_stars,
-            commands::send_diagnostics,
-            commands::reveal_log,
             commands::update_status,
             commands::check_for_update,
             commands::install_update,
+            commands::reveal_log,
         ])
         .build(tauri::generate_context!())
         .expect("Parler failed to start")

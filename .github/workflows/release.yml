@@ -118,7 +118,7 @@ jobs:
       # a missing secret to "", which var_os reports as Some(""): the bundler
       # then imports an empty certificate and the build dies. So the variables
       # are only exported when really set, and a fork without secrets still
-      # builds (unsigned) instead of failing.
+      # builds with ad-hoc signing instead of failing.
       - name: Stage Apple signing secrets
         if: runner.os == 'macOS'
         shell: bash
@@ -131,7 +131,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${APPLE_CERTIFICATE:-}" ]; then
-            echo "::notice::No Apple signing secrets configured — building unsigned."
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "::notice::No Apple Developer ID configured — using ad-hoc signing."
             exit 0
           fi
           {
@@ -163,10 +164,12 @@ jobs:
             echo "::warning::Signing without notarization — macOS will still warn users."
           fi
 
-      # The in-app updater only installs bundles signed with Parler's key
-      # (its public half is in tauri.conf.json). Like the Apple secrets, the
-      # key is exported only when set: a fork without it builds without the
-      # updater's bundles instead of failing.
+      # A version tag must produce signed update artifacts.
+      - name: Check the release tag matches the application version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: node -e 'if (process.env.GITHUB_REF_NAME !== "v" + require("./src-tauri/tauri.conf.json").version) process.exit(1)'
+
       - name: Stage the updater signing key
         shell: bash
         env:
@@ -175,7 +178,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            echo "::warning::No updater signing key: building without update bundles."
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Configure TAURI_SIGNING_PRIVATE_KEY before publishing."
+              exit 1
+            fi
             printf '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/no-updater.json"
             echo "PARLER_NO_UPDATER_CONFIG=$RUNNER_TEMP/no-updater.json" >> "$GITHUB_ENV"
             exit 0
@@ -363,8 +369,8 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # Stable names, so https://github.com/Synapsr/Parler/releases/latest/download/<name>
-      # always points at the newest build: the website and Parler Cloud link to them.
+      # Stable names, so https://github.com/AaronL725/Parler/releases/latest/download/<name>
+      # always points at the newest build.
       - name: Give the downloads stable names
         working-directory: dist
         run: |
@@ -393,7 +399,7 @@ jobs:
           ls -la
 
       # What installed copies of Parler read to find this release:
-      # https://github.com/Synapsr/Parler/releases/latest/download/latest.json
+      # https://github.com/AaronL725/Parler/releases/latest/download/latest.json
       # Each platform points at this release's own files, so an update never
       # mixes versions. The .app.tar.gz is universal: one entry serves both
       # kinds of Mac. Installers are matched to the way Parler was installed
@@ -451,7 +457,7 @@ jobs:
           cat SHA256SUMS
 
       # Ties every artifact to this workflow run and commit:
-      #   gh attestation verify <file> --repo Synapsr/Parler
+      #   gh attestation verify <file> --repo AaronL725/Parler
       - uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: dist/SHA256SUMS

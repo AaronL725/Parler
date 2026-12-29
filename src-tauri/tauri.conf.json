@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Parler",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "identifier": "app.synapsr.parler",
   "build": {
     "frontendDist": "../dist",
@@ -36,7 +36,7 @@
     "targets": "all",
     "category": "Productivity",
     "shortDescription": "Dictate anywhere, on this computer or with a speech-to-text service",
-    "longDescription": "Parler turns your voice into text in any app. Hold a shortcut, speak, let go: your words are transcribed on this computer, offline, or by Parler Cloud, Groq, OpenAI, Fireworks or any Whisper-compatible API, and typed where your cursor is.",
+    "longDescription": "Parler turns your voice into text in any app. Hold a shortcut, speak, let go: your words are transcribed on this computer, offline, or by Magpie, Groq, OpenAI, Fireworks or any Whisper-compatible API, and typed where your cursor is.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -62,9 +62,9 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/Synapsr/Parler/releases/latest/download/latest.json"
+        "https://github.com/AaronL725/Parler/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZDMDE0MUI5NDg1RUYzODMKUldTRDgxNUl1VUVCYkt5WjFXbzJkbHpTazhpbGQ1V3h0M1RiVzNtd1hXU2twNlNoc0kwa1hvRVMK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI5Q0Y4QTdBMzI5QjZFM0MKUldROGJwc3llb3JQS2FtZ29nY1k5L2ZVM01kVHgyREwxY1RPVy9Pb2thL2FOSitkQWh4R0Y3ckQK",
       "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"

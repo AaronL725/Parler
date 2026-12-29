@@ -264,7 +264,7 @@ pub async fn install(app: &AppHandle) -> Result<(), UpdateError> {
                 },
             );
         }
-        pause(DICTATION_POLL).await;
+        tokio::time::sleep(DICTATION_POLL).await;
     }
     updates.set(
         app,
@@ -300,10 +300,6 @@ fn dictating(app: &AppHandle) -> bool {
     let status = app.state::<StatusState>();
     let state = status.0.lock().unwrap_or_else(|e| e.into_inner()).state;
     state != DictationState::Idle
-}
-
-async fn pause(duration: Duration) {
-    let _ = tauri::async_runtime::spawn_blocking(move || thread::sleep(duration)).await;
 }
 
 #[cfg(test)]
@@ -352,14 +348,14 @@ mod tests {
     /// The shape `.github/workflows/release.yml` writes to `latest.json`.
     const LATEST: &str = r#"{
         "version": "0.1.3",
-        "notes": "What's new: https://github.com/Synapsr/Parler/releases/tag/v0.1.3",
+        "notes": "What's new: https://github.com/AaronL725/Parler/releases/tag/v0.1.3",
         "pub_date": "2026-10-24T15:43:32Z",
         "platforms": {
-            "darwin-aarch64": {"signature": "c2lnLW1hYw==", "url": "https://github.com/Synapsr/Parler/releases/download/v0.1.3/Parler-macOS.app.tar.gz"},
-            "darwin-x86_64": {"signature": "c2lnLW1hYw==", "url": "https://github.com/Synapsr/Parler/releases/download/v0.1.3/Parler-macOS.app.tar.gz"},
-            "windows-x86_64-nsis": {"signature": "c2lnLW5zaXM=", "url": "https://github.com/Synapsr/Parler/releases/download/v0.1.3/Parler-Windows-x64-setup.exe"},
-            "windows-x86_64-msi": {"signature": "c2lnLW1zaQ==", "url": "https://github.com/Synapsr/Parler/releases/download/v0.1.3/Parler-Windows-x64.msi"},
-            "linux-x86_64-appimage": {"signature": "c2lnLWFp", "url": "https://github.com/Synapsr/Parler/releases/download/v0.1.3/Parler-Linux-x86_64.AppImage"}
+            "darwin-aarch64": {"signature": "c2lnLW1hYw==", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-macOS.app.tar.gz"},
+            "darwin-x86_64": {"signature": "c2lnLW1hYw==", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-macOS.app.tar.gz"},
+            "windows-x86_64-nsis": {"signature": "c2lnLW5zaXM=", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-Windows-x64-setup.exe"},
+            "windows-x86_64-msi": {"signature": "c2lnLW1zaQ==", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-Windows-x64.msi"},
+            "linux-x86_64-appimage": {"signature": "c2lnLWFp", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-Linux-x86_64.AppImage"}
         }
     }"#;
 

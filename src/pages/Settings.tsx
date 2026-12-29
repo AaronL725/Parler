@@ -14,17 +14,15 @@ import {
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState, type ReactNode } from "react";
-import { CloudAccountPanel } from "../components/Cloud";
 import { LocalModelCard, LocalModelSelect } from "../components/LocalModel";
 import { useLocalModels, useSize, type LocalModels } from "../components/useLocalModels";
-import { SendLog } from "../components/SendLog";
 import { ShortcutField } from "../components/ShortcutField";
 import { usePercent, useUpdate, useUpdateError } from "../components/useUpdate";
 import { useProviderForm } from "../components/useProviderForm";
 import { useT } from "../i18n/context";
 import {
   api,
-  CLOUD,
+  MAGPIE,
   LOCAL,
   type Microphone,
   type Output,
@@ -55,7 +53,7 @@ import {
 } from "../ui";
 import type { LucideIcon } from "lucide-react";
 
-const REPOSITORY = "https://github.com/Synapsr/Parler";
+const REPOSITORY = "https://github.com/AaronL725/Parler";
 
 function Section({
   icon,
@@ -106,15 +104,9 @@ function Transcription() {
   const provider = form.provider;
   if (!provider) return null;
   const custom = provider.id === "custom";
-  // Parler Cloud has an account instead of a key, and picks its own model.
-  const cloud = provider.id === CLOUD;
+  const magpie = provider.id === MAGPIE;
   // On this computer: a model to download, no key at all.
   const onLocal = provider.id === LOCAL;
-  // Parler's own two ways first, then the services that take a key.
-  const ordered = [
-    ...providers.filter((p) => p.id === CLOUD || p.id === LOCAL),
-    ...providers.filter((p) => p.id !== CLOUD && p.id !== LOCAL),
-  ];
 
   return (
     <Section
@@ -126,7 +118,7 @@ function Transcription() {
     >
       <Field label={t("settings.transcription.provider")}>
         <Select value={settings.provider} onChange={(e) => update({ provider: e.target.value })}>
-          {ordered.map((p) => (
+          {providers.map((p) => (
             <option key={p.id} value={p.id}>
               {providerName(p, t)}
             </option>
@@ -134,13 +126,13 @@ function Transcription() {
         </Select>
       </Field>
 
-      {custom && (
+      {(custom || magpie) && (
         <Field label={t("settings.transcription.baseUrl")} hint={t("settings.transcription.baseUrlHint")}>
           <Input
             value={form.baseUrl}
             onChange={(e) => form.setBaseUrl(e.target.value)}
             onBlur={() => form.save()}
-            placeholder="http://localhost:8000/v1"
+            placeholder={magpie ? "https://magpie.example.com/v1" : "http://localhost:8000/v1"}
             className="font-mono text-[13px]"
           />
         </Field>
@@ -148,10 +140,6 @@ function Transcription() {
 
       {onLocal ? (
         <LocalModelField local={local} />
-      ) : cloud ? (
-        <Field label={t("cloud.account")}>
-          <CloudAccountPanel />
-        </Field>
       ) : (
         <Field
           label={t("settings.transcription.apiKey")}
@@ -195,7 +183,7 @@ function Transcription() {
               className="h-11"
               onClick={() => form.verify()}
               busy={form.check.state === "checking"}
-              disabled={form.needsKey}
+              disabled={form.incomplete}
             >
               {form.check.state === "checking" ? t("common.testing") : t("common.test")}
             </Button>
@@ -225,7 +213,16 @@ function Transcription() {
         </div>
       )}
 
-      {!cloud && !onLocal && (
+      {magpie && (form.model.trim() || provider.defaultModel) === provider.defaultModel && (
+        <Field inline label={t("settings.transcription.live")} hint={t("settings.transcription.liveHint")}>
+          <Toggle
+            checked={settings.liveDictation}
+            onChange={(liveDictation) => update({ liveDictation })}
+            label={t("settings.transcription.live")}
+          />
+        </Field>
+      )}
+      {!onLocal && (
         <div className="py-3.5 last:pb-0">
           <Disclosure label={t("settings.transcription.advanced")}>
             <Field label={t("settings.transcription.model")} hint={t("settings.transcription.modelHint")}>
@@ -252,7 +249,7 @@ function Transcription() {
 
 /** The model on this computer: its state, the honest trade-off, and a test once it's here. */
 function LocalModelField({ local }: { local: LocalModels }) {
-  const { t, locale } = useT();
+  const { t } = useT();
   const { settings } = useParler();
   const [check, setCheck] = useState<TestCheck>({ state: "idle" });
   const [confirming, setConfirming] = useState(false);
@@ -277,7 +274,6 @@ function LocalModelField({ local }: { local: LocalModels }) {
       const text = describeProblem(
         { kind: "transcription", error: error as TranscribeError },
         t("providers.customName"),
-        locale,
       );
       setCheck({ state: "failed", message: t(text.key, text.params) });
     }
@@ -537,7 +533,9 @@ function About() {
           {t("settings.about.source")}
           <ArrowUpRight className="size-3.5" />
         </Button>
-        <SendLog />
+        <Button size="sm" onClick={() => api.revealLog()}>
+          {t("settings.about.showLog")}
+        </Button>
       </div>
     </Section>
   );

@@ -1,15 +1,23 @@
 //! Speech-to-text providers. Every one but `local` speaks the OpenAI audio
 //! API: a multipart `POST {base_url}/audio/transcriptions` answered with
-//! `{"text": "..."}`. That covers Parler Cloud, Groq, OpenAI, Fireworks and
+//! `{"text": "..."}`. That covers Magpie, Groq, OpenAI, Fireworks and
 //! self-hosted Whisper servers (speaches, LocalAI, ...). `local` runs a
 //! model on this computer instead (see `local`).
 
+use crate::local;
 use crate::settings::Settings;
-use crate::{cloud, local};
+use bytes::Bytes;
+use flate2::{write::GzEncoder, Compression};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::io::Write;
+use std::sync::LazyLock;
 use std::time::Duration;
+use std::time::Instant;
 
+pub const MAGPIE: &str = "magpie";
+pub const WARP_VOICE: &str = "warp-voice/wispr";
 pub const CUSTOM: &str = "custom";
 pub const DEFAULT_CUSTOM_BASE_URL: &str = "http://localhost:8000/v1";
 
@@ -41,15 +49,12 @@ pub struct Provider {
 }
 
 pub const PROVIDERS: &[Provider] = &[
-    // Its key is the device token from signing in (see `cloud`), and its
-    // address follows `PARLER_CLOUD_URL`: read it through `all()` or
-    // `Request`, not here.
     Provider {
-        id: cloud::ID,
-        label: cloud::LABEL,
-        base_url: "https://cloud.parler.synapsr.io/v1",
-        default_model: "whisper-large-v3-turbo",
-        models: &[],
+        id: MAGPIE,
+        label: "Magpie",
+        base_url: "",
+        default_model: WARP_VOICE,
+        models: &[WARP_VOICE],
         requires_api_key: true,
         api_key_url: None,
     },
@@ -107,32 +112,25 @@ pub fn find(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
 }
 
-/// The providers as the interface shows them, Parler Cloud at its current
-/// address.
-pub fn all() -> Vec<Provider> {
-    PROVIDERS
-        .iter()
-        .map(|p| Provider {
-            base_url: if p.id == cloud::ID {
-                cloud::api_url()
-            } else {
-                p.base_url
-            },
-            ..p.clone()
-        })
-        .collect()
-}
-
-/// The HTTP client every request goes through.
-pub(crate) fn http_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .user_agent(concat!(
-            "Parler/",
-            env!("CARGO_PKG_VERSION"),
-            " (+https://github.com/Synapsr/Parler)"
-        ))
-        .build()
+// Recording, setup and every retry share the same connection pool.
+fn client() -> Result<&'static reqwest::Client, &'static reqwest::Error> {
+    static CLIENT: LazyLock<reqwest::Result<reqwest::Client>> = LazyLock::new(|| {
+        let builder = reqwest::Client::builder();
+        #[cfg(test)]
+        let builder = builder.no_proxy();
+        builder
+            .connect_timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(180))
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(REQUEST_TIMEOUT)
+            .user_agent(concat!(
+                "Parler/",
+                env!("CARGO_PKG_VERSION"),
+                " (+https://github.com/AaronL725/Parler)"
+            ))
+            .build()
+    });
+    CLIENT.as_ref()
 }
 
 /// Why a transcription failed, in terms the interface can explain. Also
@@ -140,6 +138,12 @@ pub(crate) fn http_client(timeout: Duration) -> reqwest::Result<reqwest::Client>
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TranscribeError {
+    #[serde(
+        alias = "signedOut",
+        alias = "subscriptionRequired",
+        alias = "fairUseDay",
+        alias = "fairUseMonth"
+    )]
     UnknownProvider,
     MissingApiKey {
         provider: String,
@@ -167,25 +171,6 @@ pub enum TranscribeError {
     InvalidResponse {
         provider: String,
     },
-    /// Parler Cloud: this computer has no device token, or the service no
-    /// longer accepts it.
-    SignedOut {
-        provider: String,
-    },
-    /// Parler Cloud: no trial or active plan.
-    SubscriptionRequired {
-        provider: String,
-        #[serde(rename = "manageUrl")]
-        manage_url: String,
-    },
-    /// Parler Cloud: the fair use limit for the day (UTC) is reached.
-    FairUseDay {
-        provider: String,
-    },
-    /// Parler Cloud: the fair use limit for the month (UTC) is reached.
-    FairUseMonth {
-        provider: String,
-    },
     /// On this computer: the chosen model isn't downloaded (or was deleted).
     ModelMissing {
         provider: String,
@@ -201,7 +186,7 @@ impl TranscribeError {
     /// A failure that may well be gone a moment later: the network dropped,
     /// or the service had a passing problem (5xx). Not a timeout: two
     /// minutes have gone by already, and the same upload would likely take
-    /// as long again. Not a refusal (another 4xx, a plan or fair use limit,
+    /// as long again. Not a refusal (another 4xx, a rate limit,
     /// a missing or refused key): sending the same thing changes nothing.
     pub fn is_transient(&self) -> bool {
         match self {
@@ -223,20 +208,10 @@ impl fmt::Display for TranscribeError {
             Self::Offline { provider } => write!(f, "could not reach {provider}"),
             Self::Timeout { provider } => write!(f, "{provider} did not answer in time"),
             Self::Rejected {
-                provider,
-                status,
-                message,
-            } => write!(f, "{provider} answered {status}: {message}"),
+                provider, status, ..
+            } => write!(f, "{provider} answered {status}"),
             Self::InvalidResponse { provider } => {
                 write!(f, "{provider} returned an unexpected response")
-            }
-            Self::SignedOut { provider } => write!(f, "{provider}: this computer is signed out"),
-            Self::SubscriptionRequired { provider, .. } => {
-                write!(f, "{provider}: no active plan")
-            }
-            Self::FairUseDay { provider } => write!(f, "{provider}: daily fair use limit reached"),
-            Self::FairUseMonth { provider } => {
-                write!(f, "{provider}: monthly fair use limit reached")
             }
             Self::ModelMissing { provider } => {
                 write!(f, "{provider}: the speech model is not downloaded")
@@ -272,7 +247,7 @@ impl Request {
     pub fn from_settings(settings: &Settings) -> Result<Self, TranscribeError> {
         let provider = find(&settings.provider).ok_or(TranscribeError::UnknownProvider)?;
         let label = provider.label.to_string();
-        let language = match settings.language.trim() {
+        let mut language = match settings.language.trim() {
             "" | "auto" => None,
             language => Some(language.to_string()),
         };
@@ -307,25 +282,21 @@ impl Request {
             .get(provider.id)
             .map(|key| key.trim().to_string())
             .unwrap_or_default();
-        if provider.id == cloud::ID && api_key.is_empty() {
-            return Err(TranscribeError::SignedOut { provider: label });
-        }
         if provider.requires_api_key && api_key.is_empty() {
             return Err(TranscribeError::MissingApiKey { provider: label });
         }
 
-        // Parler Cloud picks its model itself.
         let model = settings
             .models
             .get(provider.id)
             .map(|model| model.trim())
-            .filter(|model| !model.is_empty() && provider.id != cloud::ID)
+            .filter(|model| !model.is_empty())
             .unwrap_or(provider.default_model)
             .to_string();
 
         let base_url = match (provider.id, model.as_str()) {
             (CUSTOM, _) => settings.custom_base_url.trim(),
-            (cloud::ID, _) => cloud::api_url(),
+            (MAGPIE, _) => settings.magpie_base_url.trim(),
             ("fireworks", "whisper-v3") => FIREWORKS_V3_BASE_URL,
             _ => provider.base_url,
         };
@@ -333,10 +304,20 @@ impl Request {
             return Err(TranscribeError::MissingBaseUrl);
         }
 
+        let mut base = base_url.trim_end_matches('/').to_string();
+        if provider.id == MAGPIE {
+            if !base.ends_with("/v1") {
+                base.push_str("/v1");
+            }
+            if language.as_deref() == Some("zh") && model == WARP_VOICE {
+                language = Some("zh-CN".into());
+            }
+        }
+
         Ok(Self {
             provider_id: provider.id,
             label,
-            endpoint: format!("{}/audio/transcriptions", base_url.trim_end_matches('/')),
+            endpoint: format!("{base}/audio/transcriptions"),
             api_key,
             model,
             language,
@@ -353,6 +334,27 @@ impl Request {
     /// end Parler mid-way (see `dictation`).
     pub fn is_local(&self) -> bool {
         self.local.is_some()
+    }
+
+    pub fn warp_voice(&self) -> bool {
+        self.provider_id == MAGPIE && self.model == WARP_VOICE
+    }
+
+    pub fn warm(&self) {
+        if !self.warp_voice() {
+            return;
+        }
+        let url = self.endpoint.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok(client) = client() {
+                // A HEAD opens the route without a credential, audio or a transcription.
+                let _ = client
+                    .head(url)
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await;
+            }
+        });
     }
 }
 
@@ -433,9 +435,24 @@ struct TranscriptionResponse {
     text: String,
 }
 
+pub async fn send_with_retry(
+    request: &Request,
+    wav: Bytes,
+    delay: Duration,
+) -> Result<String, TranscribeError> {
+    match transcribe(request, wav.clone()).await {
+        Err(error) if error.is_transient() => {
+            log::info!("Transcription failed ({error}), trying once more");
+            tokio::time::sleep(delay).await;
+            transcribe(request, wav).await
+        }
+        result => result,
+    }
+}
+
 /// Sends a WAV file (or, for `local`, runs it here) and returns the
 /// transcript.
-pub async fn transcribe(request: &Request, wav: Vec<u8>) -> Result<String, TranscribeError> {
+pub async fn transcribe(request: &Request, wav: Bytes) -> Result<String, TranscribeError> {
     if let Some(local) = &request.local {
         return transcribe_here(request, local, &wav).await;
     }
@@ -449,7 +466,8 @@ pub async fn transcribe(request: &Request, wav: Vec<u8>) -> Result<String, Trans
         request.prompt.is_some()
     );
 
-    let file = reqwest::multipart::Part::bytes(wav)
+    let size = wav.len();
+    let file = reqwest::multipart::Part::stream_with_length(wav, size as u64)
         .file_name("dictation.wav")
         .mime_str("audio/wav")
         .expect("audio/wav is a valid mime type");
@@ -465,17 +483,39 @@ pub async fn transcribe(request: &Request, wav: Vec<u8>) -> Result<String, Trans
         form = form.text("prompt", prompt.clone());
     }
 
-    let client = http_client(REQUEST_TIMEOUT).map_err(|_| TranscribeError::Offline {
+    let client = client().map_err(|_| TranscribeError::Offline {
         provider: provider.clone(),
     })?;
-    let mut http = client.post(&request.endpoint).multipart(form);
+    let http = client.post(&request.endpoint);
+    let mut http = if request.warp_voice() && size >= 32768 {
+        let boundary = form.boundary().to_owned();
+        let compressed = gzip(form)
+            .await
+            .map_err(|_| TranscribeError::InvalidResponse {
+                provider: provider.clone(),
+            })?;
+        log::info!(
+            "Magpie upload: {size} WAV bytes, {} gzip bytes",
+            compressed.len()
+        );
+        http.header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header("Content-Encoding", "gzip")
+        .body(compressed)
+    } else {
+        http.multipart(form)
+    };
     if !request.api_key.is_empty() {
         http = http.bearer_auth(&request.api_key);
     }
 
+    let started = Instant::now();
     let response = http.send().await.map_err(|e| {
-        log::warn!("Request to {} failed: {e}", request.label);
-        if e.is_timeout() {
+        let timeout = e.is_timeout();
+        log::warn!("Request to {} failed: {}", request.label, e.without_url());
+        if timeout {
             TranscribeError::Timeout {
                 provider: provider.clone(),
             }
@@ -487,15 +527,18 @@ pub async fn transcribe(request: &Request, wav: Vec<u8>) -> Result<String, Trans
     })?;
 
     let status = response.status();
+    log::info!(
+        "{} {:?} {status} headers in {} ms",
+        request.label,
+        response.version(),
+        started.elapsed().as_millis()
+    );
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        log::warn!("{} answered {status}: {body}", request.label);
-        return Err(http_error(
-            request.provider_id,
-            provider,
-            status.as_u16(),
-            &body,
-        ));
+        let mut body = response.text().await.unwrap_or_default();
+        if !request.api_key.is_empty() {
+            body = body.replace(&request.api_key, "[redacted]");
+        }
+        return Err(http_error(provider, status.as_u16(), &body));
     }
 
     let parsed: TranscriptionResponse = response
@@ -505,21 +548,22 @@ pub async fn transcribe(request: &Request, wav: Vec<u8>) -> Result<String, Trans
     Ok(parsed.text.trim().to_string())
 }
 
-/// What a refused request means. Parler Cloud's own codes only count from
-/// Parler Cloud: another service's 402 or 429 keeps its usual meaning.
-fn http_error(provider_id: &str, provider: String, status: u16, body: &str) -> TranscribeError {
-    let cloud = provider_id == cloud::ID;
-    match (status, api_error_code(body).as_deref()) {
-        (401, _) if cloud => TranscribeError::SignedOut { provider },
-        (402, _) if cloud => TranscribeError::SubscriptionRequired {
-            provider,
-            manage_url: cloud::manage_url(),
-        },
-        (429, Some("daily_limit")) if cloud => TranscribeError::FairUseDay { provider },
-        (429, Some("monthly_limit")) if cloud => TranscribeError::FairUseMonth { provider },
-        (401 | 403, _) => TranscribeError::Unauthorized { provider },
-        (429, _) => TranscribeError::RateLimited { provider },
-        (status, _) => TranscribeError::Rejected {
+// Magpie decodes the complete multipart body before routing it to the plugin.
+async fn gzip(form: reqwest::multipart::Form) -> std::io::Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    let stream = form.into_stream();
+    tokio::pin!(stream);
+    while let Some(chunk) = stream.next().await {
+        encoder.write_all(&chunk.map_err(std::io::Error::other)?)?;
+    }
+    encoder.finish()
+}
+
+fn http_error(provider: String, status: u16, body: &str) -> TranscribeError {
+    match status {
+        401 | 403 => TranscribeError::Unauthorized { provider },
+        429 => TranscribeError::RateLimited { provider },
+        status => TranscribeError::Rejected {
             provider,
             status,
             message: api_error_message(body),
@@ -527,18 +571,9 @@ fn http_error(provider_id: &str, provider: String, status: u16, body: &str) -> T
     }
 }
 
-/// The machine-readable `{"error": {"code": ...}}` of an OpenAI-style error.
-fn api_error_code(body: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()?
-        .pointer("/error/code")?
-        .as_str()
-        .map(str::to_string)
-}
-
 /// OpenAI-style errors carry `{"error": {"message": ...}}`; anything else is
 /// shown as-is, cut short.
-pub(crate) fn api_error_message(body: &str) -> String {
+fn api_error_message(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|json| {
@@ -620,43 +655,47 @@ pub(crate) mod tests {
         status: &str,
         body: &str,
     ) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let status = status.to_owned();
+        let body = body.to_owned();
+        let server = std::thread::spawn(move || serve_once(&listener, &status, &body));
+        (base_url, server)
+    }
+
+    pub(crate) fn serve_once(listener: &std::net::TcpListener, status: &str, body: &str) -> String {
         use std::io::{Read, Write};
         let response = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 8192];
-            // Read the headers, then exactly Content-Length bytes of body.
-            loop {
-                let n = stream.read(&mut buf).unwrap();
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw).to_string();
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let length = text[..end]
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if raw.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-                if n == 0 {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 8192];
+        // Read the headers, then exactly Content-Length bytes of body.
+        loop {
+            let n = stream.read(&mut buf).unwrap();
+            raw.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&raw).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if raw.len() >= end + 4 + length {
                     break;
                 }
             }
-            stream.write_all(response.as_bytes()).unwrap();
-            String::from_utf8_lossy(&raw).to_string()
-        });
-        (base_url, server)
+            if n == 0 {
+                break;
+            }
+        }
+        stream.write_all(response.as_bytes()).unwrap();
+        String::from_utf8_lossy(&raw).to_string()
     }
 
     fn custom_settings(base_url: String) -> Settings {
@@ -674,7 +713,7 @@ pub(crate) mod tests {
         let (base_url, server) = one_shot_server("200 OK", r#"{"text":" Bonjour !"}"#);
         let request = Request::from_settings(&custom_settings(base_url)).unwrap();
         let wav = crate::audio::encode_wav(&[0.0; 1600]);
-        let text = tauri::async_runtime::block_on(transcribe(&request, wav)).unwrap();
+        let text = tauri::async_runtime::block_on(transcribe(&request, wav.into())).unwrap();
         assert_eq!(text, "Bonjour !");
 
         let raw = server.join().unwrap();
@@ -704,7 +743,7 @@ pub(crate) mod tests {
             r#"{"error":{"message":"Invalid API Key"}}"#,
         );
         let request = Request::from_settings(&custom_settings(base_url)).unwrap();
-        let result = tauri::async_runtime::block_on(transcribe(&request, Vec::new()));
+        let result = tauri::async_runtime::block_on(transcribe(&request, Bytes::new()));
         server.join().unwrap();
         assert_eq!(
             result.unwrap_err(),
@@ -715,154 +754,59 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn parler_cloud_needs_a_sign_in() {
-        let mut s = settings(cloud::ID);
-        assert_eq!(
-            Request::from_settings(&s).unwrap_err(),
-            TranscribeError::SignedOut {
-                provider: "Parler Cloud".to_string()
-            }
-        );
-
-        s.api_keys.insert(cloud::ID.into(), "pc_token".into());
-        // A model left over from another setup is not sent.
-        s.models.insert(cloud::ID.into(), "whisper-1".into());
+    fn magpie_normalizes_the_gateway_and_chinese_hint() {
+        let mut s = settings(MAGPIE);
+        s.api_keys.insert(MAGPIE.into(), "test".into());
+        s.language = "zh".into();
+        for url in ["https://example.org", "https://example.org/v1/"] {
+            s.magpie_base_url = url.into();
+            let request = Request::from_settings(&s).unwrap();
+            assert!(request.warp_voice());
+            assert_eq!(
+                request.endpoint,
+                "https://example.org/v1/audio/transcriptions"
+            );
+            assert_eq!(request.language.as_deref(), Some("zh-CN"));
+        }
+        s.models.insert(MAGPIE.into(), "other".into());
         let request = Request::from_settings(&s).unwrap();
-        assert_eq!(
-            request.endpoint,
-            format!("{}/audio/transcriptions", cloud::api_url())
-        );
-        assert_eq!(request.model, "whisper-large-v3-turbo");
-        assert_eq!(request.api_key, "pc_token");
+        assert!(!request.warp_voice());
+        assert_eq!(request.language.as_deref(), Some("zh"));
     }
 
     #[test]
-    fn parler_cloud_is_listed_at_its_address() {
-        let listed = all();
-        assert_eq!(listed[0].id, cloud::ID);
-        assert_eq!(listed[0].base_url, cloud::api_url());
-    }
-
-    fn cloud_request(base_url: String) -> Request {
-        Request {
-            provider_id: cloud::ID,
-            label: "Parler Cloud".to_string(),
-            endpoint: format!("{base_url}/audio/transcriptions"),
-            api_key: "pc_token".to_string(),
-            model: "whisper-large-v3-turbo".to_string(),
-            language: None,
-            prompt: None,
-            local: None,
-        }
-    }
-
-    fn openai_error(code: &str) -> String {
-        format!(r#"{{"error":{{"message":"refused","type":"parler","code":"{code}"}}}}"#)
+    fn gzip_preserves_the_multipart_and_all_pcm_bytes() {
+        use std::io::Read;
+        let wav = crate::audio::encode_wav(&[0.25; 32_000]);
+        let form = reqwest::multipart::Form::new()
+            .part("file", reqwest::multipart::Part::bytes(wav.clone()))
+            .text("model", WARP_VOICE);
+        let boundary = form.boundary().to_string();
+        let compressed = tauri::async_runtime::block_on(gzip(form)).unwrap();
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(&compressed[..])
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert!(decoded.starts_with(format!("--{boundary}\r\n").as_bytes()));
+        let start = decoded.windows(4).position(|s| s == b"RIFF").unwrap();
+        assert_eq!(&decoded[start..start + wav.len()], wav);
+        assert!(decoded.ends_with(format!("--{boundary}--\r\n").as_bytes()));
     }
 
     #[test]
-    fn parler_cloud_errors_explain_the_plan() {
-        let provider = || "Parler Cloud".to_string();
-        let cases = [
-            (
-                "401 Unauthorized",
-                "invalid_token",
-                TranscribeError::SignedOut {
-                    provider: provider(),
-                },
-            ),
-            (
-                "402 Payment Required",
-                "subscription_required",
-                TranscribeError::SubscriptionRequired {
-                    provider: provider(),
-                    manage_url: cloud::manage_url(),
-                },
-            ),
-            (
-                "429 Too Many Requests",
-                "daily_limit",
-                TranscribeError::FairUseDay {
-                    provider: provider(),
-                },
-            ),
-            (
-                "429 Too Many Requests",
-                "monthly_limit",
-                TranscribeError::FairUseMonth {
-                    provider: provider(),
-                },
-            ),
-            (
-                "429 Too Many Requests",
-                "rate_limited",
-                TranscribeError::RateLimited {
-                    provider: provider(),
-                },
-            ),
-        ];
-        for (status, code, expected) in cases {
-            let (base_url, server) = one_shot_server(status, &openai_error(code));
-            let request = cloud_request(base_url);
-            let result = tauri::async_runtime::block_on(transcribe(&request, Vec::new()));
-            let raw = server.join().unwrap();
-            assert!(raw
-                .to_ascii_lowercase()
-                .contains("authorization: bearer pc_token"));
-            assert_eq!(result.unwrap_err(), expected, "{code}");
-        }
-    }
-
-    #[test]
-    fn other_services_keep_their_usual_errors() {
-        assert_eq!(
-            http_error("groq", "Groq".into(), 429, &openai_error("daily_limit")),
-            TranscribeError::RateLimited {
-                provider: "Groq".into()
-            }
-        );
-        assert_eq!(
-            http_error(
-                "openai",
-                "OpenAI".into(),
-                401,
-                &openai_error("invalid_token")
-            ),
-            TranscribeError::Unauthorized {
-                provider: "OpenAI".into()
-            }
-        );
+    fn maps_provider_status_codes() {
         assert!(matches!(
-            http_error(
-                "custom",
-                "Custom".into(),
-                402,
-                &openai_error("subscription_required")
-            ),
+            http_error("Groq".into(), 429, "{}"),
+            TranscribeError::RateLimited { .. }
+        ));
+        assert!(matches!(
+            http_error("OpenAI".into(), 403, "{}"),
+            TranscribeError::Unauthorized { .. }
+        ));
+        assert!(matches!(
+            http_error("Custom".into(), 402, "{}"),
             TranscribeError::Rejected { status: 402, .. }
         ));
-        assert!(matches!(
-            http_error(
-                cloud::ID,
-                "Parler Cloud".into(),
-                503,
-                &openai_error("upstream_error")
-            ),
-            TranscribeError::Rejected { status: 503, .. }
-        ));
-    }
-
-    #[test]
-    fn subscription_errors_carry_the_plan_page() {
-        let error = http_error(
-            cloud::ID,
-            "Parler Cloud".into(),
-            402,
-            &openai_error("subscription_required"),
-        );
-        let json = serde_json::to_value(&error).unwrap();
-        assert_eq!(json["kind"], "subscriptionRequired");
-        assert_eq!(json["manageUrl"], format!("{}/account", cloud::base_url()));
     }
 
     #[test]
@@ -895,19 +839,6 @@ pub(crate) mod tests {
             TranscribeError::MissingApiKey {
                 provider: provider(),
             },
-            TranscribeError::SignedOut {
-                provider: provider(),
-            },
-            TranscribeError::SubscriptionRequired {
-                provider: provider(),
-                manage_url: cloud::manage_url(),
-            },
-            TranscribeError::FairUseDay {
-                provider: provider(),
-            },
-            TranscribeError::FairUseMonth {
-                provider: provider(),
-            },
             TranscribeError::InvalidResponse {
                 provider: provider(),
             },
@@ -935,7 +866,7 @@ pub(crate) mod tests {
                 provider: local::LABEL.to_string()
             }
         );
-        let listed = all();
+        let listed = PROVIDERS;
         let entry = listed.last().unwrap();
         assert_eq!(entry.id, local::ID);
         assert!(!entry.requires_api_key);
@@ -983,16 +914,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn errors_read_back_as_they_were_saved() {
-        let error = TranscribeError::SubscriptionRequired {
-            provider: "Parler Cloud".into(),
-            manage_url: cloud::manage_url(),
-        };
-        let json = serde_json::to_string(&error).unwrap();
-        assert_eq!(
-            serde_json::from_str::<TranscribeError>(&json).unwrap(),
-            error
-        );
+    fn pending_dictations_from_retired_accounts_can_still_be_retried() {
+        for kind in [
+            "subscriptionRequired",
+            "signedOut",
+            "fairUseDay",
+            "fairUseMonth",
+        ] {
+            let value = serde_json::json!({"kind":kind,"provider":"old","manageUrl":""});
+            let error: TranscribeError = serde_json::from_value(value).unwrap();
+            assert!(matches!(error, TranscribeError::UnknownProvider));
+        }
     }
 
     #[test]
