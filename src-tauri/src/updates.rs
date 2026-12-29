@@ -1,7 +1,7 @@
 //! Updates, through Tauri's updater plugin.
 //!
-//! A release publishes `latest.json` next to signed bundles (see
-//! `.github/workflows/release.yml`). Parler reads it a few seconds after
+//! A release publishes `latest.json` next to the signed update archive.
+//! Parler reads it a few seconds after
 //! launch and every six hours, without a word unless there is something new:
 //! then the window offers it. Installing downloads and checks the signature,
 //! waits for any dictation to end, and restarts Parler.
@@ -332,39 +332,21 @@ mod tests {
         ));
     }
 
-    /// The shape `.github/workflows/release.yml` writes to `latest.json`.
-    const LATEST: &str = r#"{
-        "version": "0.1.3",
-        "notes": "What's new: https://github.com/AaronL725/Parler/releases/tag/v0.1.3",
-        "pub_date": "2026-10-24T15:43:32Z",
-        "platforms": {
-            "darwin-aarch64": {"signature": "c2lnLW1hYw==", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-macOS.app.tar.gz"},
-            "darwin-x86_64": {"signature": "c2lnLW1hYw==", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-macOS.app.tar.gz"},
-            "windows-x86_64-nsis": {"signature": "c2lnLW5zaXM=", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-Windows-x64-setup.exe"},
-            "windows-x86_64-msi": {"signature": "c2lnLW1zaQ==", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-Windows-x64.msi"},
-            "linux-x86_64-appimage": {"signature": "c2lnLWFp", "url": "https://github.com/AaronL725/Parler/releases/download/v0.1.3/Parler-Linux-x86_64.AppImage"}
-        }
-    }"#;
-
     #[test]
     fn the_release_manifest_reads_as_the_plugin_expects() {
-        let release: tauri_plugin_updater::RemoteRelease = serde_json::from_str(LATEST).unwrap();
-        assert_eq!(release.version.to_string(), "0.1.3");
-        // One universal archive serves both kinds of Mac.
-        for mac in ["darwin-aarch64", "darwin-x86_64"] {
-            assert!(release
-                .download_url(mac)
-                .unwrap()
-                .as_str()
-                .ends_with("/v0.1.3/Parler-macOS.app.tar.gz"));
-            assert_eq!(release.signature(mac).unwrap(), "c2lnLW1hYw==");
+        let archive = "https://github.com/AaronL725/Parler/releases/download/v0.3.2/Parler-macOS-arm64.app.tar.gz";
+        let entry = serde_json::json!({ "signature": "c2lnLW1hYw==", "url": archive });
+        let release: tauri_plugin_updater::RemoteRelease =
+            serde_json::from_value(serde_json::json!({
+                "version": "0.3.2",
+                "platforms": { "darwin-aarch64": entry, "darwin-aarch64-app": entry }
+            }))
+            .unwrap();
+        for target in ["darwin-aarch64", "darwin-aarch64-app"] {
+            assert_eq!(release.download_url(target).unwrap().as_str(), archive);
+            assert_eq!(release.signature(target).unwrap(), "c2lnLW1hYw==");
         }
-        assert!(release
-            .download_url("windows-x86_64-msi")
-            .unwrap()
-            .as_str()
-            .ends_with(".msi"));
-        assert!(release.download_url("linux-x86_64-rpm").is_err());
+        assert!(release.download_url("darwin-x86_64").is_err());
     }
 
     #[test]

@@ -33,7 +33,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["app", "dmg"],
     "category": "Productivity",
     "shortDescription": "Dictate anywhere, on this computer or with a speech-to-text service",
     "longDescription": "Parler turns your voice into text in any app. Hold a shortcut, speak, let go: your words are transcribed on this computer, offline, or by Magpie, Groq, OpenAI, Fireworks or any Whisper-compatible API, and typed where your cursor is.",
