@@ -1,7 +1,7 @@
 {
   "name": "parler",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Voice dictation with Magpie and Warp Voice, local models or any Whisper-compatible service.",
   "keywords": [
     "dictation",
