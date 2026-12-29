@@ -170,7 +170,7 @@ pub fn run() {
             app.manage(Dictation::spawn(&handle));
             updates::start(&handle);
             // Ready before the first dictation, when it runs here.
-            local::settings_changed(&app.state::<SettingsStore>().get());
+            local::sync_model();
 
             overlay::create(&handle);
             tray::create(&handle)?;

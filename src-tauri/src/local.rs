@@ -30,7 +30,6 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use transcribe_cpp::{Backend as Compute, DeviceType, Feature, ModelOptions, RunOptions, Session};
@@ -814,8 +813,8 @@ pub struct Local {
     failures: Mutex<HashMap<&'static str, DownloadError>>,
     next_job: AtomicU64,
     engine: Mutex<Engine>,
-    /// A background load is on its way; another isn't queued behind it.
-    warming: AtomicBool,
+    sync_queued: AtomicBool,
+    file_operations: tokio::sync::Mutex<()>,
     last_progress: Mutex<Instant>,
     /// The model loaded and where, as last seen: read without waiting for
     /// a transcription to finish.
@@ -838,7 +837,8 @@ pub fn init(app: &AppHandle, data_dir: PathBuf) {
         failures: Mutex::new(HashMap::new()),
         next_job: AtomicU64::new(1),
         engine: Mutex::new(Engine::new()),
-        warming: AtomicBool::new(false),
+        sync_queued: AtomicBool::new(false),
+        file_operations: tokio::sync::Mutex::new(()),
         last_progress: Mutex::new(Instant::now()),
         loaded: Mutex::new(None),
     };
@@ -873,53 +873,29 @@ pub fn models(settings: &Settings) -> Vec<LocalModel> {
         .collect()
 }
 
-/// After the settings changed (or at launch): the chosen model is loaded
-/// in the background when `local` is the provider, let go otherwise.
-pub fn settings_changed(settings: &Settings) {
-    if settings.provider == ID {
-        warm(settings);
-    } else if let Some(local) = get() {
-        match local.engine.try_lock() {
-            Ok(mut engine) => {
-                engine.unload();
-                local.seen(engine);
-            }
-            // Busy transcribing: once it's done.
-            Err(_) => {
-                thread::spawn(move || local.with_engine(Engine::unload));
-            }
-        }
-    }
+fn selected_model(settings: &Settings, dir: &Path) -> Option<&'static Model> {
+    (settings.provider == ID)
+        .then(|| chosen(settings))
+        .filter(|model| on_disk(dir, model))
 }
 
-/// Loads the chosen model in the background, so the next dictation finds
-/// it ready: when `local` becomes the provider, and when a dictation starts.
-pub fn warm(settings: &Settings) {
+pub fn sync_model() {
     let Some(local) = get() else { return };
-    let model = chosen(settings);
-    let Some(path) = ready_path(model) else {
-        return;
-    };
-    // Busy loading or transcribing: never wait for it here, on the
-    // dictation's thread.
-    match local.engine.try_lock() {
-        Ok(engine) if engine.loaded_id() != Some(model.id) => {}
-        _ => return,
-    }
-    if local.warming.swap(true, Ordering::SeqCst) {
+    if local.sync_queued.swap(true, Ordering::AcqRel) {
         return;
     }
-    let spawned = thread::Builder::new()
-        .name("local-load".into())
-        .spawn(move || {
-            if let Err(e) = local.with_engine(|engine| engine.ensure(&local.gpu, model, &path)) {
-                log::warn!("Could not load the {} model: {e}", model.id);
+    tauri::async_runtime::spawn_blocking(move || {
+        local.with_engine(|engine| {
+            local.sync_queued.store(false, Ordering::Release);
+            let Some(model) = selected_model(&local.settings(), &local.dir) else {
+                engine.unload();
+                return;
+            };
+            if let Err(error) = engine.ensure(&local.gpu, model, &local.dir.join(model.file)) {
+                log::warn!("Could not load the {} model: {error}", model.id);
             }
-            local.warming.store(false, Ordering::SeqCst);
         });
-    if spawned.is_err() {
-        local.warming.store(false, Ordering::SeqCst);
-    }
+    });
 }
 
 /// Transcribes speech on this computer, on a blocking thread.
@@ -955,24 +931,34 @@ pub async fn backend() -> Option<Backend> {
 }
 
 /// Starts or resumes a download in the background.
-pub fn download(id: &str) -> Result<(), String> {
+pub async fn download(id: &str) -> Result<(), String> {
     let model = find(id).ok_or_else(|| format!("unknown model {id}"))?;
     let local = get().ok_or("local transcription is not set up")?;
+    let _operation = local.file_operations.lock().await;
     local.download(model);
     Ok(())
 }
 
 /// Stops a download, keeping what came for the next try.
-pub fn cancel(id: &str) {
+pub async fn cancel(id: &str) {
     let (Some(model), Some(local)) = (find(id), get()) else {
         return;
     };
-    let stopped = lock(&local.downloads).remove(model.id);
-    if let Some(task) = stopped.and_then(|d| d.task) {
-        task.abort();
+    let _operation = local.file_operations.lock().await;
+    if stop_download(&local.downloads, model.id).await {
         log::info!("Download of the {} model cancelled", model.id);
         local.notify();
     }
+}
+
+async fn stop_download(downloads: &Mutex<HashMap<&'static str, Downloading>>, id: &str) -> bool {
+    let stopped = lock(downloads).remove(id);
+    let Some(task) = stopped.and_then(|download| download.task) else {
+        return false;
+    };
+    task.abort();
+    let _ = task.await;
+    true
 }
 
 /// Deletes a model, and any download of it. A model in use is let go
@@ -980,19 +966,20 @@ pub fn cancel(id: &str) {
 pub async fn delete(id: &str) -> Result<(), String> {
     let model = find(id).ok_or_else(|| format!("unknown model {id}"))?;
     let local = get().ok_or("local transcription is not set up")?;
-    cancel(id);
+    let _operation = local.file_operations.lock().await;
+    stop_download(&local.downloads, model.id).await;
     let result = tauri::async_runtime::spawn_blocking(move || {
         local.with_engine(|engine| {
             if engine.loaded_id() == Some(model.id) {
                 engine.unload();
             }
-        });
-        let path = local.dir.join(model.file);
-        remove_if_there(&part_path(&path));
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        }
+            let path = local.dir.join(model.file);
+            remove_if_there(&part_path(&path));
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+                _ => Ok(()),
+            }
+        })
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -1126,7 +1113,7 @@ impl Local {
                     model.id,
                     started.elapsed().as_secs_f64()
                 );
-                settings_changed(&self.settings());
+                sync_model();
             }
             Err(error) => {
                 log::warn!("Download of the {} model failed: {error:?}", model.id);
@@ -1173,6 +1160,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
+    use std::thread;
 
     #[test]
     fn the_catalog_is_pinned() {
@@ -1279,6 +1267,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn switching_models_uses_only_the_current_downloaded_choice() {
+        let dir = folder("model-switch");
+        let mut selection = Settings {
+            provider: ID.into(),
+            ..Settings::default()
+        };
+        selection.models.insert(ID.into(), PARAKEET.into());
+        let path = dir.join(parakeet().file);
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(parakeet().size)
+            .unwrap();
+        assert_eq!(selected_model(&selection, &dir).unwrap().id, PARAKEET);
+        selection.models.insert(ID.into(), WHISPER.into());
+        assert!(selected_model(&selection, &dir).is_none());
+        selection.models.insert(ID.into(), PARAKEET.into());
+        selection.provider = providers::MAGPIE.into();
+        assert!(selected_model(&selection, &dir).is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1621,9 +1631,21 @@ mod tests {
         {
             thread::sleep(Duration::from_millis(20));
         }
-        // The window's Cancel: the task is dropped mid-transfer.
-        task.abort();
-        thread::sleep(Duration::from_millis(100));
+        let downloads = Mutex::new(HashMap::from([(
+            WHISPER,
+            Downloading {
+                job: 1,
+                progress: Progress::Bytes {
+                    downloaded: 120_000,
+                    total: size,
+                },
+                task: Some(task),
+            },
+        )]));
+        assert!(tauri::async_runtime::block_on(stop_download(
+            &downloads, WHISPER
+        )));
+        assert!(lock(&downloads).is_empty());
         assert_eq!(fs::metadata(part_path(&dest)).unwrap().len(), 120_000);
         assert!(!dest.exists());
 

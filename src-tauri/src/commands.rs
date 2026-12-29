@@ -53,7 +53,12 @@ pub fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, Str
     if changed {
         shortcut::clear_problem(&app);
     }
-    local::settings_changed(&settings);
+    if settings.provider != previous.provider
+        || (settings.provider == local::ID
+            && local::chosen(&settings).id != local::chosen(&previous).id)
+    {
+        local::sync_model();
+    }
     Ok(settings)
 }
 
@@ -93,14 +98,14 @@ pub fn local_models(store: State<SettingsStore>) -> Vec<LocalModel> {
 
 /// Starts (or resumes) downloading a model, in the background.
 #[tauri::command]
-pub fn download_local_model(id: String) -> Result<(), String> {
-    local::download(&id)
+pub async fn download_local_model(id: String) -> Result<(), String> {
+    local::download(&id).await
 }
 
 /// Stops a download; what came is kept to resume from.
 #[tauri::command]
-pub fn cancel_local_model_download(id: String) {
-    local::cancel(&id);
+pub async fn cancel_local_model_download(id: String) {
+    local::cancel(&id).await;
 }
 
 #[tauri::command]

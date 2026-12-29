@@ -476,7 +476,7 @@ impl Controller {
             Ok(request) => request,
         };
         if request.is_local() {
-            local::warm(&settings);
+            local::sync_model();
         } else {
             request.warm();
         }
