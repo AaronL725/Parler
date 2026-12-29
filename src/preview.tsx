@@ -355,6 +355,7 @@ mockIPC(
       case "microphone_access":
         return microphoneAccess;
       case "open_microphone_settings":
+      case "open_accessibility_settings":
         return null;
       case "get_history":
         return onboarded ? HISTORY : [];
