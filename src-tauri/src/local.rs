@@ -50,7 +50,6 @@ const GPU_RUNNING: &str = "local-gpu-running";
 const GPU_OFF: &str = "local-gpu-off";
 /// A model unused this long is let go, freeing its memory.
 const IDLE_UNLOAD: Duration = Duration::from_secs(15 * 60);
-const IDLE_CHECK: Duration = Duration::from_secs(30);
 /// Progress events, at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -612,6 +611,7 @@ struct Loaded {
 
 /// What one transcription needs besides the audio.
 pub(crate) struct Job {
+    pub cancel: transcribe_cpp::CancelToken,
     pub model: &'static Model,
     pub path: PathBuf,
     /// ISO 639-1, or `None` to let the model tell.
@@ -621,7 +621,7 @@ pub(crate) struct Job {
 
 struct Engine {
     loaded: Option<Loaded>,
-    last_used: Instant,
+    idle: Option<(Instant, tauri::async_runtime::JoinHandle<()>)>,
 }
 
 fn failed(detail: impl std::fmt::Display) -> TranscribeError {
@@ -648,7 +648,7 @@ impl Engine {
     fn new() -> Self {
         Self {
             loaded: None,
-            last_used: Instant::now(),
+            idle: None,
         }
     }
 
@@ -670,7 +670,6 @@ impl Engine {
         model: &'static Model,
         path: &Path,
     ) -> Result<(), TranscribeError> {
-        self.last_used = Instant::now();
         if self
             .loaded
             .as_ref()
@@ -726,18 +725,20 @@ impl Engine {
         job: &Job,
         samples: &[f32],
     ) -> Result<String, TranscribeError> {
+        if job.cancel.is_cancelled() {
+            return Err(interrupted());
+        }
         self.ensure(gpu, job.model, &job.path)?;
         let loaded = self.loaded.as_mut().expect("just loaded");
         let on_gpu = loaded.backend.on_gpu();
         let result = gpu.guard(on_gpu, || run(loaded, job, samples));
-        self.last_used = Instant::now();
         match result {
             // The device itself failed, not the request: the CPU may manage.
             Err(
                 e @ (transcribe_cpp::Error::Backend(_)
                 | transcribe_cpp::Error::OutOfMemory(_)
                 | transcribe_cpp::Error::Other(_)),
-            ) if on_gpu => {
+            ) if on_gpu && !job.cancel.is_cancelled() => {
                 log::warn!("Transcription failed on the GPU ({e}); trying the CPU");
                 gpu.allowed.store(false, Ordering::Relaxed);
                 self.unload();
@@ -783,7 +784,10 @@ fn run(loaded: &mut Loaded, job: &Job, samples: &[f32]) -> transcribe_cpp::Resul
     };
     // Both models decode long audio themselves (Whisper in 30 s windows,
     // Parakeet cutting at the pauses its voice detector finds).
-    let transcript = match loaded.session.run(samples, &options) {
+    loaded.session.set_cancel_token(&job.cancel);
+    let result = loaded.session.run(samples, &options);
+    loaded.session.clear_cancel_token();
+    let transcript = match result {
         Ok(transcript) => transcript,
         // What came before the model stopped or started repeating itself
         // is kept, rather than losing the dictation.
@@ -831,7 +835,7 @@ fn get() -> Option<&'static Local> {
     LOCAL.get()
 }
 
-/// Sets up local transcription at launch and lets go of an idle model.
+/// Sets up local transcription at launch.
 pub fn init(app: &AppHandle, data_dir: PathBuf) {
     let local = Local {
         app: app.clone(),
@@ -845,27 +849,7 @@ pub fn init(app: &AppHandle, data_dir: PathBuf) {
         last_progress: Mutex::new(Instant::now()),
         loaded: Mutex::new(None),
     };
-    if LOCAL.set(local).is_err() {
-        return;
-    }
-    let spawned = thread::Builder::new()
-        .name("local-idle".into())
-        .spawn(|| loop {
-            thread::sleep(IDLE_CHECK);
-            let Some(local) = get() else { continue };
-            // Busy: a load or a transcription, so not idle.
-            let Ok(mut engine) = local.engine.try_lock() else {
-                continue;
-            };
-            if engine.loaded.is_some() && engine.last_used.elapsed() >= IDLE_UNLOAD {
-                log::info!("Unused for {} min", IDLE_UNLOAD.as_secs() / 60);
-                engine.unload();
-                local.seen(engine);
-            }
-        });
-    if let Err(e) = spawned {
-        log::warn!("Could not watch the local model for idleness: {e}");
-    }
+    let _ = LOCAL.set(local);
 }
 
 /// The path of a downloaded model, `None` when it isn't ready.
@@ -1028,7 +1012,7 @@ pub async fn delete(id: &str) -> Result<(), String> {
 impl Local {
     /// Runs `f` on the engine, then tells the window if another model, or
     /// none, is loaded now.
-    fn with_engine<T>(&self, f: impl FnOnce(&mut Engine) -> T) -> T {
+    fn with_engine<T>(&'static self, f: impl FnOnce(&mut Engine) -> T) -> T {
         let mut engine = lock(&self.engine);
         let result = f(&mut engine);
         self.seen(engine);
@@ -1036,15 +1020,33 @@ impl Local {
     }
 
     /// Notes what `engine` has loaded, and lets the window know of a change.
-    fn seen(&self, engine: MutexGuard<'_, Engine>) {
+    fn seen(&'static self, mut engine: MutexGuard<'_, Engine>) {
+        if let Some((_, timer)) = engine.idle.take() {
+            timer.abort();
+        }
+        if engine.loaded.is_some() {
+            let last_used = Instant::now();
+            let timer = tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(IDLE_UNLOAD).await;
+                tauri::async_runtime::spawn_blocking(move || {
+                    let mut engine = lock(&self.engine);
+                    // A previous timer may already have fired when a dictation finishes.
+                    if engine.idle.as_ref().is_some_and(|(at, _)| *at == last_used) {
+                        engine.unload();
+                        self.seen(engine);
+                    }
+                });
+            });
+            engine.idle = Some((last_used, timer));
+        }
         let now = engine.loaded.as_ref().map(|l| (l.id, l.backend.clone()));
-        drop(engine);
         let changed = {
             let mut loaded = lock(&self.loaded);
             let changed = *loaded != now;
             *loaded = now;
             changed
         };
+        drop(engine);
         if changed {
             self.notify();
         }
@@ -1654,6 +1656,7 @@ mod tests {
             let samples = providers::decode_wav(&fs::read(wav).unwrap()).unwrap();
             let seconds = samples.len() as f64 / SAMPLE_RATE as f64;
             let job = Job {
+                cancel: transcribe_cpp::CancelToken::new(),
                 model,
                 path: dest.clone(),
                 language: language.clone(),

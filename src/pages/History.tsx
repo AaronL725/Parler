@@ -96,6 +96,7 @@ export function HistoryPage() {
 function ClearAll() {
   const { t } = useT();
   const [armed, setArmed] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     if (!armed) return;
@@ -109,15 +110,16 @@ function ClearAll() {
       variant={armed ? "accent" : "secondary"}
       onClick={() => {
         if (armed) {
-          api.clearHistory();
+          api.clearHistory().catch((error) => setError(String(error)));
           setArmed(false);
         } else {
+          setError("");
           setArmed(true);
         }
       }}
     >
       <Trash2 className="size-4" />
-      {armed ? t("history.confirmClear") : t("history.clearAll")}
+      {error ? t("settings.saveFailed", { error }) : armed ? t("history.confirmClear") : t("history.clearAll")}
     </Button>
   );
 }

@@ -40,7 +40,7 @@
     "fireworks": "快速实惠的 Whisper v3",
     "custom": "你的 OpenAI 兼容服务器",
     "local": "私密、免费 · 可离线使用",
-    "magpie": "Warp Voice · Wispr Flow"
+    "magpie": "通过你的网关识别语音"
   },
   "local": {
     "title": "在这台电脑上转写",
@@ -263,6 +263,10 @@
       "advanced": "高级选项",
       "model": "模型",
       "modelHint": "从列表中选择，或输入该服务提供的任意模型。",
+      "detect": "检测",
+      "enterModel": "手动输入模型 ID…",
+      "unlisted": "{id} · 未列出",
+      "modelCount": "检测到 {count} 个转写模型",
       "baseUrl": "服务器地址",
       "baseUrlHint": "写到 /v1 为止，不含 /audio/transcriptions。",
       "live": "边录边转",

@@ -79,6 +79,7 @@ function Row({
 }) {
   const { t } = useT();
   const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
   const time = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(entry.id);
 
   const copy = async () => {
@@ -97,12 +98,13 @@ function Row({
         className={`min-w-0 flex-1 text-[14px] leading-relaxed text-text ${clamp ? "line-clamp-3" : ""}`}
       >
         {marked(entry.text, highlight)}
+        {error && <span role="alert" className="block text-accent-text">{t("settings.saveFailed", { error })}</span>}
       </p>
       <div className="-my-1 flex shrink-0 gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
         <IconButton label={copied ? t("common.copied") : t("common.copy")} onClick={copy}>
           {copied ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
         </IconButton>
-        <IconButton label={t("common.delete")} onClick={() => api.deleteHistoryEntry(entry.id)}>
+        <IconButton label={t("common.delete")} onClick={() => api.deleteHistoryEntry(entry.id).catch((error) => setError(String(error)))}>
           <Trash2 className="size-4" />
         </IconButton>
       </div>

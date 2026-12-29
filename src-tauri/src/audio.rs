@@ -136,7 +136,7 @@ impl SignalWatch {
         if self.heard {
             return None;
         }
-        if peak(samples) > NO_SIGNAL_PEAK {
+        if samples.iter().any(|s| s.abs() > NO_SIGNAL_PEAK) {
             self.heard = true;
             return self.warned.then_some(SignalChange::Back);
         }
@@ -242,17 +242,12 @@ pub fn list_microphones() -> Vec<Microphone> {
     }
 }
 
-/// The loudest sample, as a fraction of full scale.
-fn peak(samples: &[f32]) -> f32 {
-    samples.iter().fold(0.0, |loudest, s| loudest.max(s.abs()))
-}
-
 /// Whether a recording is digital silence from end to end: a muted
 /// microphone, or one the system lets Parler open but not hear. A moment of
 /// zeros is normal while a microphone wakes up, so under a second never
 /// counts.
 pub fn is_digital_silence(samples: &[f32]) -> bool {
-    samples.len() >= SAMPLE_RATE as usize && peak(samples) <= DIGITAL_SILENCE
+    samples.len() >= SAMPLE_RATE as usize && !samples.iter().any(|s| s.abs() > DIGITAL_SILENCE)
 }
 
 pub(crate) fn rms(samples: &[f32]) -> f32 {
@@ -284,22 +279,18 @@ pub fn speech(samples: &[f32]) -> Option<&[f32]> {
     // Speech stands well above the room's own noise; the quietest tenth of
     // the recording estimates that floor. The cap keeps a recording that is
     // all speech, whose "floor" is itself speech, from discarding most of it.
-    let mut sorted = energies.clone();
-    sorted.sort_by(f32::total_cmp);
-    let floor = sorted[sorted.len() / 10];
+    let mut levels = energies.clone();
+    let (_, &mut floor, _) = levels.select_nth_unstable_by(energies.len() / 10, f32::total_cmp);
     let threshold = (floor * 3.0).clamp(0.006, 0.02);
 
-    let voiced: Vec<usize> = energies
+    let mut voiced = energies
         .iter()
         .enumerate()
         .filter(|(_, &e)| e > threshold)
-        .map(|(i, _)| i)
-        .collect();
-    if voiced.len() < MIN_SPEECH_FRAMES {
-        return None;
-    }
-    let first = voiced[0].saturating_sub(LEAD_FRAMES);
-    let last = (voiced[voiced.len() - 1] + TAIL_FRAMES + 1).min(energies.len());
+        .map(|(i, _)| i);
+    let first = voiced.clone().next()?.saturating_sub(LEAD_FRAMES);
+    let minimum = voiced.nth(MIN_SPEECH_FRAMES - 1)?;
+    let last = voiced.next_back().unwrap_or(minimum) + TAIL_FRAMES + 1;
     Some(&samples[first * FRAME..(last * FRAME).min(samples.len())])
 }
 
@@ -315,11 +306,13 @@ pub fn encode_wav(samples: &[f32]) -> Vec<u8> {
     {
         let mut writer =
             hound::WavWriter::new(&mut cursor, spec).expect("writing to memory cannot fail");
-        for sample in samples {
-            let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-            writer
-                .write_sample(value)
-                .expect("writing to memory cannot fail");
+        // Hound reuses the same 8 KiB buffer for each block.
+        for block in samples.chunks(4096) {
+            let mut pcm = writer.get_i16_writer(block.len() as u32);
+            for sample in block {
+                pcm.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+            }
+            pcm.flush().expect("writing to memory cannot fail");
         }
         writer.finalize().expect("writing to memory cannot fail");
     }
@@ -350,6 +343,14 @@ mod tests {
         samples.extend(tone(60, 0.001));
         let kept = speech(&samples).unwrap();
         assert_eq!(kept.len(), (10 + 30 + 15) * FRAME);
+    }
+
+    #[test]
+    fn exactly_eight_voiced_frames_include_a_partial_tail() {
+        let mut samples = vec![0.25; 7 * FRAME];
+        assert!(speech(&samples).is_none());
+        samples.push(0.25);
+        assert_eq!(speech(&samples), Some(samples.as_slice()));
     }
 
     #[test]
@@ -429,6 +430,21 @@ mod tests {
     fn levels_span_zero_to_one() {
         assert_eq!(level(&[0.0; FRAME]), 0.0);
         assert_eq!(level(&[0.9; FRAME]), 1.0);
+    }
+
+    #[test]
+    fn wav_keeps_the_last_partial_block() {
+        let mut samples = vec![0.0; 4095];
+        samples.extend([1.5, -1.5, 0.5]);
+        let wav = encode_wav(&samples);
+        let reader = hound::WavReader::new(Cursor::new(wav)).unwrap();
+        assert_eq!(reader.len(), 4098);
+        let tail: Vec<_> = reader
+            .into_samples::<i16>()
+            .skip(4095)
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(tail, [32767, -32767, 16383]);
     }
 
     #[test]

@@ -40,7 +40,7 @@
     "fireworks": "Snelle, voordelige Whisper v3",
     "custom": "Je OpenAI-compatibele server",
     "local": "Privé en gratis · werkt offline",
-    "magpie": "Warp Voice · Wispr Flow"
+    "magpie": "Spraakherkenning via je gateway"
   },
   "local": {
     "title": "Transcriberen op deze computer",
@@ -263,6 +263,10 @@
       "advanced": "Geavanceerde opties",
       "model": "Model",
       "modelHint": "Kies er een, of typ een ander model dat de dienst aanbiedt.",
+      "detect": "Zoeken",
+      "enterModel": "Model-ID invoeren…",
+      "unlisted": "{id} · Niet vermeld",
+      "modelCount": "Gevonden transcriptiemodellen: {count}",
       "baseUrl": "Serveradres",
       "baseUrlHint": "Tot en met /v1, zonder /audio/transcriptions.",
       "live": "Transcriberen tijdens de opname",

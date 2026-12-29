@@ -40,11 +40,19 @@ pub fn get_settings(store: State<SettingsStore>) -> Settings {
 pub fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
     let store = app.state::<SettingsStore>();
     let previous = store.get();
-    if settings.shortcut != previous.shortcut {
+    let changed = settings.shortcut != previous.shortcut;
+    if changed {
         shortcut::replace(&app, &previous.shortcut, &settings.shortcut)?;
+    }
+    if let Err(error) = store.set(settings.clone()) {
+        if changed {
+            shortcut::replace(&app, &settings.shortcut, &previous.shortcut)?;
+        }
+        return Err(error.to_string());
+    }
+    if changed {
         shortcut::clear_problem(&app);
     }
-    store.set(settings.clone()).map_err(|e| e.to_string())?;
     local::settings_changed(&settings);
     Ok(settings)
 }
@@ -52,6 +60,15 @@ pub fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, Str
 #[tauri::command]
 pub fn get_providers() -> &'static [Provider] {
     providers::PROVIDERS
+}
+
+#[tauri::command]
+pub async fn list_transcription_models(
+    provider: String,
+    base_url: String,
+    api_key: String,
+) -> Result<providers::TranscriptionModels, TranscribeError> {
+    providers::list_transcription_models(&provider, &base_url, &api_key).await
 }
 
 /// Validate the selected service with half a second of silence.
@@ -115,15 +132,21 @@ pub fn get_stats(history: State<History>) -> Stats {
 }
 
 #[tauri::command]
-pub fn delete_history_entry(app: AppHandle, id: u64) {
-    app.state::<History>().remove(id);
+pub fn delete_history_entry(app: AppHandle, id: u64) -> Result<(), String> {
+    app.state::<History>()
+        .remove(id)
+        .map_err(|error| error.to_string())?;
     history::notify(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn clear_history(app: AppHandle) {
-    app.state::<History>().clear();
+pub fn clear_history(app: AppHandle) -> Result<(), String> {
+    app.state::<History>()
+        .clear()
+        .map_err(|error| error.to_string())?;
     history::notify(&app);
+    Ok(())
 }
 
 /// Async so it never runs on the main thread, which a paste in progress may

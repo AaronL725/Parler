@@ -221,6 +221,129 @@ impl fmt::Display for TranscribeError {
     }
 }
 
+fn magpie_base_url(url: &str) -> String {
+    let base = url.trim().trim_end_matches('/');
+    if base.ends_with("/v1") {
+        base.to_string()
+    } else {
+        format!("{base}/v1")
+    }
+}
+
+#[derive(Deserialize)]
+struct ModelList {
+    data: Vec<serde_json::Value>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct TranscriptionModels {
+    pub listed: Vec<String>,
+    pub suggested: Option<String>,
+}
+
+fn transcription_models(list: ModelList, magpie: bool) -> TranscriptionModels {
+    let mut listed = Vec::new();
+    let mut workbuddy = None;
+    for model in list.data {
+        let Some(id) = model["id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        // WorkBuddy can list only its chat models on /models (magpie#7969).
+        if magpie && id.starts_with("workbuddy/") {
+            workbuddy = Some("workbuddy/workbuddy-transcribe".to_string());
+        }
+        let modalities = &model["modalities"];
+        let input = modalities["input"].as_array();
+        let output = modalities["output"].as_array();
+        let has_modalities = input.is_some() || output.is_some();
+        let audio_only = input.is_some_and(|values| values == &[serde_json::json!("audio")])
+            && output.is_some_and(|values| values == &[serde_json::json!("text")]);
+        let named = ["id", "name", "display_name"]
+            .iter()
+            .filter_map(|field| model[*field].as_str())
+            .any(|name| {
+                let name = name.to_ascii_lowercase().replace(['_', ' '], "-");
+                name.contains("speech-recognition")
+                    || name.contains("speech-to-text")
+                    || name.split(['/', '-']).any(|part| {
+                        matches!(
+                            part,
+                            "whisper" | "wispr" | "transcribe" | "transcription" | "asr" | "stt"
+                        )
+                    })
+            });
+        if audio_only || (!has_modalities && named) {
+            listed.push(id.to_string());
+        }
+    }
+    listed.sort();
+    listed.dedup();
+    let suggested = workbuddy.filter(|id| !listed.contains(id));
+    TranscriptionModels { listed, suggested }
+}
+
+pub async fn list_transcription_models(
+    provider_id: &str,
+    base_url: &str,
+    key: &str,
+) -> Result<TranscriptionModels, TranscribeError> {
+    let provider = match provider_id {
+        MAGPIE | CUSTOM => find(provider_id).unwrap(),
+        _ => return Err(TranscribeError::UnknownProvider),
+    };
+    let label = provider.label.to_string();
+    if base_url.trim().is_empty() {
+        return Err(TranscribeError::MissingBaseUrl);
+    }
+    let key = key.trim();
+    if provider.requires_api_key && key.is_empty() {
+        return Err(TranscribeError::MissingApiKey { provider: label });
+    }
+    let base = if provider_id == MAGPIE {
+        magpie_base_url(base_url)
+    } else {
+        base_url.trim().trim_end_matches('/').to_owned()
+    };
+    let offline = || TranscribeError::Offline {
+        provider: label.clone(),
+    };
+    let mut request = client()
+        .map_err(|_| offline())?
+        .get(format!("{base}/models"))
+        .timeout(Duration::from_secs(20));
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().await.map_err(|e| {
+        if e.is_timeout() {
+            TranscribeError::Timeout {
+                provider: label.clone(),
+            }
+        } else {
+            offline()
+        }
+    })?;
+    if !response.status().is_success() {
+        return Err(http_error(label, response.status().as_u16(), ""));
+    }
+    let body = response.bytes().await.map_err(|error| {
+        if error.is_timeout() {
+            TranscribeError::Timeout {
+                provider: label.clone(),
+            }
+        } else {
+            offline()
+        }
+    })?;
+    let list = serde_json::from_slice(&body)
+        .map_err(|_| TranscribeError::InvalidResponse { provider: label })?;
+    Ok(transcription_models(list, provider_id == MAGPIE))
+}
+
 /// One transcription request, resolved from the settings before any audio is
 /// sent so a misconfiguration fails at once.
 #[derive(Debug)]
@@ -238,6 +361,7 @@ pub struct Request {
 
 #[derive(Debug)]
 struct LocalRequest {
+    cancel: transcribe_cpp::CancelToken,
     model: &'static local::Model,
     path: std::path::PathBuf,
     vocabulary: Vec<String>,
@@ -266,6 +390,7 @@ impl Request {
                 language,
                 prompt: None,
                 local: Some(LocalRequest {
+                    cancel: transcribe_cpp::CancelToken::new(),
                     model,
                     path,
                     vocabulary: if model.supports_vocabulary {
@@ -304,15 +429,14 @@ impl Request {
             return Err(TranscribeError::MissingBaseUrl);
         }
 
-        let mut base = base_url.trim_end_matches('/').to_string();
-        if provider.id == MAGPIE {
-            if !base.ends_with("/v1") {
-                base.push_str("/v1");
-            }
+        let base = if provider.id == MAGPIE {
             if language.as_deref() == Some("zh") && model == WARP_VOICE {
                 language = Some("zh-CN".into());
             }
-        }
+            magpie_base_url(base_url)
+        } else {
+            base_url.trim_end_matches('/').to_string()
+        };
 
         Ok(Self {
             provider_id: provider.id,
@@ -334,6 +458,12 @@ impl Request {
     /// end Parler mid-way (see `dictation`).
     pub fn is_local(&self) -> bool {
         self.local.is_some()
+    }
+
+    pub fn set_cancel_token(&mut self, token: &transcribe_cpp::CancelToken) {
+        if let Some(local) = &mut self.local {
+            local.cancel = token.clone();
+        }
     }
 
     pub fn warp_voice(&self) -> bool {
@@ -420,6 +550,7 @@ async fn transcribe_here(
         !local.vocabulary.is_empty()
     );
     let job = local::Job {
+        cancel: local.cancel.clone(),
         model: local.model,
         path: local.path.clone(),
         language: request.language.clone(),
@@ -541,10 +672,19 @@ pub async fn transcribe(request: &Request, wav: Bytes) -> Result<String, Transcr
         return Err(http_error(provider, status.as_u16(), &body));
     }
 
-    let parsed: TranscriptionResponse = response
-        .json()
-        .await
-        .map_err(|_| TranscribeError::InvalidResponse { provider })?;
+    let body = response.bytes().await.map_err(|error| {
+        if error.is_timeout() {
+            TranscribeError::Timeout {
+                provider: provider.clone(),
+            }
+        } else {
+            TranscribeError::Offline {
+                provider: provider.clone(),
+            }
+        }
+    })?;
+    let parsed: TranscriptionResponse =
+        serde_json::from_slice(&body).map_err(|_| TranscribeError::InvalidResponse { provider })?;
     Ok(parsed.text.trim().to_string())
 }
 
@@ -664,10 +804,18 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn serve_once(listener: &std::net::TcpListener, status: &str, body: &str) -> String {
+        serve_response(listener, status, body, body.len())
+    }
+
+    fn serve_response(
+        listener: &std::net::TcpListener,
+        status: &str,
+        body: &str,
+        length: usize,
+    ) -> String {
         use std::io::{Read, Write};
         let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
         );
         let (mut stream, _) = listener.accept().unwrap();
         let mut raw = Vec::new();
@@ -751,6 +899,85 @@ pub(crate) mod tests {
                 provider: "Custom".to_string()
             }
         );
+    }
+
+    #[test]
+    fn retries_a_dropped_response_but_not_invalid_json() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let request = Request::from_settings(&custom_settings(url)).unwrap();
+        let server = std::thread::spawn(move || {
+            serve_response(&listener, "200 OK", "{", 20);
+            serve_once(&listener, "200 OK", r#"{"text":"Recovered"}"#);
+        });
+        let result =
+            tauri::async_runtime::block_on(send_with_retry(&request, Bytes::new(), Duration::ZERO));
+        assert_eq!(result.unwrap(), "Recovered");
+        server.join().unwrap();
+
+        let (url, server) = one_shot_server("200 OK", "{");
+        let request = Request::from_settings(&custom_settings(url)).unwrap();
+        let result =
+            tauri::async_runtime::block_on(send_with_retry(&request, Bytes::new(), Duration::ZERO));
+        assert!(matches!(
+            result,
+            Err(TranscribeError::InvalidResponse { .. })
+        ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn detects_transcription_models_and_marks_unlisted_workbuddy() {
+        let (url, server) = one_shot_server(
+            "200 OK",
+            r#"{"data":[
+            {"id":"workbuddy/glm-5.4","modalities":{"input":["text","image"],"output":["text"]}},
+            {"id":"workbuddy/workbuddy-tts","modalities":{"input":["text"],"output":["audio"]}},
+            {"id":"whisper-tts","modalities":{"input":["text"],"output":["audio"]}},
+            {"id":"gateway/chat","modalities":{"input":["text","audio"],"output":["text"]}},
+            {"id":"warp-voice/wispr","modalities":{"input":["audio"],"output":["text"]}},
+            {"id":"audio/alias","modalities":{"input":["audio"],"output":["text"]}},
+            {"id":"openai/whisper-1"},{"id":"openai/whisper-1"}
+        ]}"#,
+        );
+        let models =
+            tauri::async_runtime::block_on(list_transcription_models(MAGPIE, &url, "test"))
+                .unwrap();
+        let raw = server.join().unwrap();
+        assert!(raw.starts_with("GET /v1/models HTTP/1.1"));
+        assert!(raw
+            .to_ascii_lowercase()
+            .contains("authorization: bearer test"));
+        assert_eq!(
+            models.listed,
+            ["audio/alias", "openai/whisper-1", WARP_VOICE]
+        );
+        assert_eq!(
+            models.suggested.as_deref(),
+            Some("workbuddy/workbuddy-transcribe")
+        );
+    }
+
+    #[test]
+    fn listed_workbuddy_is_sent_once_by_id() {
+        let list = serde_json::from_str(
+            r#"{"data":[{"id":"workbuddy/workbuddy-transcribe","name":"Speech Recognition"}]}"#,
+        )
+        .unwrap();
+        let models = transcription_models(list, true);
+        assert_eq!(models.listed, ["workbuddy/workbuddy-transcribe"]);
+        assert_eq!(models.suggested, None);
+        let (url, server) = one_shot_server("200 OK", r#"{"text":"ok"}"#);
+        let mut s = settings(MAGPIE);
+        s.magpie_base_url = url;
+        s.api_keys.insert(MAGPIE.into(), "test".into());
+        s.models.insert(MAGPIE.into(), models.listed[0].clone());
+        let request = Request::from_settings(&s).unwrap();
+        let wav = crate::audio::encode_wav(&[0.0; 16_000]);
+        tauri::async_runtime::block_on(transcribe(&request, wav.into())).unwrap();
+        let raw = server.join().unwrap();
+        assert!(raw.starts_with("POST /v1/audio/transcriptions HTTP/1.1"));
+        assert!(raw.contains("name=\"model\"\r\n\r\nworkbuddy/workbuddy-transcribe\r\n"));
     }
 
     #[test]

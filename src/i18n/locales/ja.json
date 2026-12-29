@@ -40,7 +40,7 @@
     "fireworks": "高速で手頃な Whisper v3",
     "custom": "OpenAI 互換の自分のサーバー",
     "local": "プライベートで無料 · オフラインで動作",
-    "magpie": "Warp Voice · Wispr Flow"
+    "magpie": "ゲートウェイ経由の音声認識"
   },
   "local": {
     "title": "このコンピュータで文字起こし",
@@ -263,6 +263,10 @@
       "advanced": "詳細オプション",
       "model": "モデル",
       "modelHint": "一覧から選ぶか、サービスが提供するモデル名を入力してください。",
+      "detect": "検出",
+      "enterModel": "モデル ID を入力…",
+      "unlisted": "{id} · 一覧外",
+      "modelCount": "文字起こしモデルが {count} 件見つかりました",
       "baseUrl": "サーバーのアドレス",
       "baseUrlHint": "/v1 までを入力し、/audio/transcriptions は含めません。",
       "live": "録音中に文字起こし",

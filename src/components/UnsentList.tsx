@@ -18,7 +18,7 @@ export function UnsentList() {
   const [sending, setSending] = useState<number | null>(null);
   useEffect(() => {
     if (status.state === "idle") setSending(null);
-  }, [status.state]);
+  }, [status]);
   useEffect(() => {
     if (!pending.some((unsent) => unsent.id === sending)) setSending(null);
   }, [pending, sending]);
@@ -39,7 +39,7 @@ export function UnsentList() {
             canSend={idle}
             onRetry={() => {
               setSending(unsent.id);
-              api.retryDictation(unsent.id);
+              api.retryDictation(unsent.id).catch(() => setSending(null));
             }}
           />
         ))}

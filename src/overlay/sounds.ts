@@ -1,5 +1,6 @@
 // Short synthesized cues, so no audio files ship with the app.
 let context: AudioContext | null = null;
+let activeNotes = 0;
 
 function chime(frequencies: number[], volume = 0.07) {
   try {
@@ -17,7 +18,12 @@ function chime(frequencies: number[], volume = 0.07) {
       gain.gain.linearRampToValueAtTime(volume, at + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.18);
       oscillator.connect(gain).connect(ctx.destination);
+      oscillator.onended = () => {
+        activeNotes -= 1;
+        if (activeNotes === 0) void ctx.suspend();
+      };
       oscillator.start(at);
+      activeNotes += 1;
       oscillator.stop(at + 0.2);
     });
   } catch {

@@ -77,10 +77,13 @@ export function ShortcutField({
       setError(refused ? t("problems.shortcut", { shortcut: label }) : null);
     };
 
+    const cancel = () => setRecording(false);
+    window.addEventListener("blur", cancel);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", onKeyDown, true);
-      api.resumeShortcut();
+      api.resumeShortcut().catch((error) => setError(String(error)));
     };
   }, [recording, mac, info.platform, t, update]);
 

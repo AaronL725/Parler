@@ -149,7 +149,8 @@ impl Settings {
         self.api_keys.remove("cloud");
         self.models.remove("cloud");
         let previous = self.provider_before_cloud.take();
-        if self.provider == "cloud" {
+        let from_cloud = self.provider == "cloud";
+        if from_cloud {
             if let Some(id) = previous.filter(|id| find(id).is_some()) {
                 self.provider = id;
             } else {
@@ -157,7 +158,8 @@ impl Settings {
                 self.onboarded = false;
             }
         }
-        if self.provider == CUSTOM
+        if from_cloud
+            && self.provider == CUSTOM
             && self.magpie_base_url.is_empty()
             && self
                 .models
@@ -341,6 +343,20 @@ mod tests {
         assert_eq!(Settings::default().provider, crate::providers::MAGPIE);
         let existing: Settings = serde_json::from_str(r#"{"provider":"groq"}"#).unwrap();
         assert_eq!(existing.provider, "groq");
+    }
+
+    #[test]
+    fn a_custom_warp_service_stays_custom() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{
+            "provider":"custom", "apiKeys":{"custom":"test"},
+            "models":{"custom":"warp-voice/wispr"}
+        }"#,
+        )
+        .unwrap();
+        settings.migrate();
+        assert_eq!(settings.provider, "custom");
+        assert!(!settings.api_keys.contains_key("magpie"));
     }
 
     #[test]

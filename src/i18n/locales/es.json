@@ -40,7 +40,7 @@
     "fireworks": "Whisper v3 rápido y económico",
     "custom": "Servidor compatible con OpenAI",
     "local": "Privado y gratis · funciona sin conexión",
-    "magpie": "Warp Voice · Wispr Flow"
+    "magpie": "Reconocimiento de voz mediante tu servidor"
   },
   "local": {
     "title": "Transcribir en este equipo",
@@ -263,6 +263,10 @@
       "advanced": "Opciones avanzadas",
       "model": "Modelo",
       "modelHint": "Elige uno o escribe cualquier modelo que ofrezca el servicio.",
+      "detect": "Detectar",
+      "enterModel": "Introducir ID del modelo…",
+      "unlisted": "{id} · Fuera de la lista",
+      "modelCount": "Modelos de transcripción detectados: {count}",
       "baseUrl": "Dirección del servidor",
       "baseUrlHint": "Hasta /v1, sin /audio/transcriptions.",
       "live": "Transcribir mientras grabas",

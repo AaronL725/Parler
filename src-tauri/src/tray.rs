@@ -55,7 +55,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     // Nothing to copy before the first dictation.
     let has_history = app
         .try_state::<History>()
-        .is_some_and(|history| !history.entries().is_empty());
+        .is_some_and(|history| !history.is_empty());
     let menu = Menu::with_items(
         app,
         &[
@@ -115,16 +115,13 @@ fn install_update(app: &AppHandle) {
 }
 
 fn copy_last(app: &AppHandle) {
-    let last = app
-        .state::<History>()
-        .entries()
-        .into_iter()
-        .next()
-        .map(|entry| entry.text);
-    if let Some(text) = last {
-        if let Err(e) = paste::copy(app, &text) {
-            log::warn!("Could not copy the last transcript: {e:?}");
-        }
+    if let Some(text) = app.state::<History>().latest_text() {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = paste::copy(&app, &text) {
+                log::warn!("Could not copy the last transcript: {error:?}");
+            }
+        });
     }
 }
 

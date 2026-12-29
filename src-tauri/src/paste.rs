@@ -82,8 +82,12 @@ pub enum PasteError {
 /// transcript" are meant to leave the text there.
 pub fn copy(app: &AppHandle, text: &str) -> Result<(), PasteError> {
     let text = text.to_string();
-    app.state::<ClipboardState>()
-        .with(move |clipboard| clipboard.set_text(text))
+    let state = app.state::<ClipboardState>();
+    let _pasting = state
+        .pasting
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    state.with(move |clipboard| clipboard.set_text(text))
 }
 
 /// Blocks for a few hundred milliseconds; never call it on the main thread,
@@ -98,7 +102,7 @@ pub fn paste(app: &AppHandle, text: &str) -> Result<(), PasteError> {
 
     // On failure the transcript stays on the clipboard so the user can paste
     // it by hand; that beats restoring and losing it.
-    send_paste_keys(app)?;
+    let ours = send_paste_keys(app, ours)?;
 
     // Let the target app read the clipboard before restoring it.
     thread::sleep(Duration::from_millis(350));
@@ -136,16 +140,22 @@ fn plan_restore<T>(previous: Previous<T>, still_ours: bool) -> Restore<T> {
     }
 }
 
-fn send_paste_keys(app: &AppHandle) -> Result<(), PasteError> {
+fn send_paste_keys(app: &AppHandle, ours: Ours) -> Result<Ours, PasteError> {
     #[cfg(target_os = "linux")]
-    if linux::send_with_native_tool() {
-        return Ok(());
+    if app.state::<ClipboardState>().holds(&ours) && linux::send_with_native_tool() {
+        return Ok(ours);
     }
 
     // Enigo and the macOS keyboard-layout APIs want the main thread.
     let (tx, rx) = mpsc::sync_channel(1);
+    let handle = app.clone();
     app.run_on_main_thread(move || {
-        let _ = tx.send(press_paste_chord());
+        let result = if handle.state::<ClipboardState>().holds(&ours) {
+            press_paste_chord().map(|()| ours)
+        } else {
+            Err(PasteError::NoClipboard)
+        };
+        let _ = tx.send(result);
     })
     .map_err(|e| PasteError::Failed {
         detail: e.to_string(),

@@ -43,8 +43,6 @@ use tauri::{AppHandle, Manager};
 pub const ARM: Duration = Duration::from_millis(150);
 /// How often a tap that couldn't be created is tried again.
 const RETRY: Duration = Duration::from_secs(2);
-/// The longest the tap's thread sleeps before checking it should stop.
-const SLICE: Duration = Duration::from_millis(500);
 /// How often the thread checks the Accessibility permission is still there.
 const TRUST_CHECK: Duration = Duration::from_secs(2);
 
@@ -98,6 +96,7 @@ impl Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Signal {
     Press,
+    HeldSince(Instant),
     Release,
 }
 
@@ -172,7 +171,7 @@ impl Tracker {
         match self.state {
             State::Armed { since } if now.duration_since(since) >= ARM => {
                 self.state = State::Pressed;
-                Some(Signal::Press)
+                Some(Signal::HeldSince(since))
             }
             _ => None,
         }
@@ -341,23 +340,20 @@ fn listen(
         *lock(&run_loop) = Some(current.clone());
         log::info!("Listening to {key:?}");
 
-        let mut trust_checked = Instant::now();
+        let mut check_at = Instant::now() + TRUST_CHECK;
         while !stop.load(Ordering::SeqCst) {
-            // Wake up for the arm deadline, or at least every slice.
-            let wait = lock(&tracker)
-                .deadline()
-                .map_or(SLICE, |deadline| {
-                    deadline.saturating_duration_since(Instant::now())
-                })
-                .min(SLICE);
+            // Key events and stop() wake the run loop directly.
+            let deadline = lock(&tracker).deadline().unwrap_or(check_at).min(check_at);
+            let wait = deadline.saturating_duration_since(Instant::now());
             CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, wait, true);
-            let signal = lock(&tracker).tick(Instant::now());
+            let now = Instant::now();
+            let signal = lock(&tracker).tick(now);
             send(&app, signal);
 
             // A permission taken back leaves a tap that hears nothing: say so
             // and wait for it again.
-            if trust_checked.elapsed() >= TRUST_CHECK {
-                trust_checked = Instant::now();
+            if now >= check_at {
+                check_at = now + TRUST_CHECK;
                 if !unsafe { AXIsProcessTrusted() } {
                     log::warn!("Accessibility access was removed; {key:?} no longer works");
                     send(&app, lock(&tracker).reset());
@@ -380,8 +376,9 @@ fn listen(
 fn send(app: &AppHandle, signal: Option<Signal>) {
     if let Some(signal) = signal {
         app.state::<Dictation>().send(match signal {
-            Signal::Press => Event::Press,
-            Signal::Release => Event::Release,
+            Signal::Press => Event::Press(Instant::now()),
+            Signal::HeldSince(since) => Event::Press(since),
+            Signal::Release => Event::Release(Instant::now()),
         });
     }
 }
@@ -485,7 +482,7 @@ mod tests {
         key.flags_changed(54, RIGHT_CMD_DOWN, t0);
         assert_eq!(key.deadline(), Some(ms(t0, 150)));
         assert_eq!(key.tick(ms(t0, 149)), None);
-        assert_eq!(key.tick(ms(t0, 150)), Some(Signal::Press));
+        assert_eq!(key.tick(ms(t0, 150)), Some(Signal::HeldSince(t0)));
         assert_eq!(key.deadline(), None);
         assert_eq!(key.tick(ms(t0, 900)), None);
         assert_eq!(key.flags_changed(54, 0, ms(t0, 1200)), &[Signal::Release]);
@@ -518,7 +515,7 @@ mod tests {
         let t0 = Instant::now();
         let mut key = Tracker::new(Key::Fn);
         key.flags_changed(63, FN_DOWN, t0);
-        assert_eq!(key.tick(ms(t0, 150)), Some(Signal::Press));
+        assert_eq!(key.tick(ms(t0, 150)), Some(Signal::HeldSince(t0)));
         // A click into another window, ⌘-Tab, a slow fn + ←: all while
         // speaking.
         key.other_input();

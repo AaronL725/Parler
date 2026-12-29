@@ -53,8 +53,8 @@ pub fn register(app: &AppHandle, accelerator: &str) -> Result<(), String> {
         .on_shortcut(accelerator, |app, _, event| {
             let dictation = app.state::<Dictation>();
             dictation.send(match event.state {
-                ShortcutState::Pressed => Event::Press,
-                ShortcutState::Released => Event::Release,
+                ShortcutState::Pressed => Event::Press(std::time::Instant::now()),
+                ShortcutState::Released => Event::Release(std::time::Instant::now()),
             });
         })
         .map_err(|e| e.to_string())

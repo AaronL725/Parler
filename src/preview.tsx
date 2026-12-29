@@ -400,6 +400,10 @@ mockIPC(
       case "globe_key":
         // Never changed in System Settings: macOS still acts on 🌐.
         return { action: null };
+      case "list_transcription_models":
+        return a.provider === "magpie"
+          ? { listed: ["warp-voice/wispr", "openai/whisper-1"], suggested: "workbuddy/workbuddy-transcribe" }
+          : { listed: ["whisper-1", "whisper-large-v3"], suggested: null };
       case "test_provider":
         // On this computer, the test loads the model: a moment longer.
         if ((a.settings as typeof settings).provider === "local") {
