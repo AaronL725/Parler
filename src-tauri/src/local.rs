@@ -787,20 +787,13 @@ fn run(loaded: &mut Loaded, job: &Job, samples: &[f32]) -> transcribe_cpp::Resul
     loaded.session.set_cancel_token(&job.cancel);
     let result = loaded.session.run(samples, &options);
     loaded.session.clear_cancel_token();
-    let transcript = match result {
-        Ok(transcript) => transcript,
-        // What came before the model stopped or started repeating itself
-        // is kept, rather than losing the dictation.
-        Err(
-            transcribe_cpp::Error::OutputTruncated { partial, message }
-            | transcribe_cpp::Error::OutputRepetition { partial, message },
-        ) if partial.is_some() => {
-            log::warn!("Transcript cut short: {message}");
-            *partial.expect("checked")
-        }
-        Err(e) => return Err(e),
-    };
-    Ok(transcript.text.trim().to_string())
+    complete_text(result)
+}
+
+fn complete_text(
+    result: transcribe_cpp::Result<transcribe_cpp::Transcript>,
+) -> transcribe_cpp::Result<String> {
+    result.map(|transcript| transcript.text.trim().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1313,6 +1306,43 @@ mod tests {
         );
         assert_eq!(content_range_start("bytes 100-199/200"), Some(100));
         assert_eq!(content_range_start("bytes */200"), None);
+    }
+
+    #[test]
+    fn incomplete_text_keeps_the_same_recording_for_retry_after_restart() {
+        use crate::pending::Pending;
+        use transcribe_cpp::{Error, Transcript};
+
+        let dir = folder("incomplete");
+        let audio = crate::audio::encode_wav(&[0.2; 1600]);
+        let pending = Pending::load(dir.clone());
+        let id = pending.backup(&audio, 100);
+        let partial = Some(Box::new(Transcript {
+            text: "only the first words".into(),
+            ..Transcript::default()
+        }));
+        for failure in [
+            Error::OutputTruncated {
+                message: "cut short".into(),
+                partial: partial.clone(),
+            },
+            Error::OutputRepetition {
+                message: "loop".into(),
+                partial,
+            },
+        ] {
+            let error = complete_text(Err(failure))
+                .map_err(engine_error)
+                .unwrap_err();
+            assert!(!error.is_transient());
+            assert!(pending.failed_again(id, &error));
+            let reloaded = Pending::load(dir.clone());
+            assert_eq!(reloaded.list().len(), 1);
+            let (record, wav) = reloaded.get(id).unwrap();
+            assert_eq!(record.error, error);
+            assert_eq!(wav, audio);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

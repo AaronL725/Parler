@@ -556,9 +556,7 @@ async fn transcribe_here(
         language: request.language.clone(),
         vocabulary: local.vocabulary.clone(),
     };
-    local::transcribe(job, samples)
-        .await
-        .map(|text| text.trim().to_string())
+    local::transcribe(job, samples).await
 }
 
 #[derive(Deserialize)]
