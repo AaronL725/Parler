@@ -30,7 +30,8 @@ export function Sidebar({
   const mac = info.platform === "macos";
 
   const missingKey = (provider?.requiresApiKey ?? false) && !settings.apiKeys[settings.provider]?.trim();
-  const missingUrl = settings.provider === MAGPIE && !settings.magpieBaseUrl.trim();
+  const missingUrl = (settings.provider === MAGPIE && !settings.magpieBaseUrl.trim()) ||
+    (settings.provider === "custom" && !settings.customBaseUrl.trim());
   // On this computer, the model has to be here first.
   const onLocal = settings.provider === LOCAL;
   const model = useLocalModels().chosen;

@@ -1,11 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -21,6 +19,7 @@ import {
   type Status,
   type Unsent,
 } from "./lib/api";
+import { settingsUpdater } from "./lib/settings";
 
 export interface Snapshot {
   info: AppInfo;
@@ -68,9 +67,7 @@ export function ParlerProvider({
   const [history, setHistory] = useState(initial.history);
   const [stats, setStats] = useState(initial.stats);
   const [pending, setPending] = useState(initial.pending);
-  // Changes made in quick succession build on each other, not on a render
-  // that hasn't happened yet.
-  const latest = useRef(initial.settings);
+  const [update] = useState(() => settingsUpdater(initial.settings, setSettings));
 
   useEffect(() => {
     const subscriptions = [
@@ -82,24 +79,6 @@ export function ParlerProvider({
     return () => {
       subscriptions.forEach((s) => s.then((unlisten) => unlisten()));
     };
-  }, []);
-
-  const update = useCallback(async (patch: Partial<Settings>) => {
-    const previous = latest.current;
-    const next = { ...previous, ...patch };
-    latest.current = next;
-    setSettings(next);
-    try {
-      await api.saveSettings(next);
-      return null;
-    } catch (error) {
-      // Only roll back if nothing newer was saved meanwhile.
-      if (latest.current === next) {
-        latest.current = previous;
-        setSettings(previous);
-      }
-      return String(error);
-    }
   }, []);
 
   const microphone = useMicrophoneAccess(initial.info.platform);

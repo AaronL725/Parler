@@ -205,6 +205,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::get_providers,
+            commands::list_transcription_models,
             commands::test_provider,
             commands::local_models,
             commands::download_local_model,

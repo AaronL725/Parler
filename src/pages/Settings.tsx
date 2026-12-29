@@ -18,6 +18,7 @@ import { LocalModelCard, LocalModelSelect } from "../components/LocalModel";
 import { useLocalModels, useSize, type LocalModels } from "../components/useLocalModels";
 import { ShortcutField } from "../components/ShortcutField";
 import { usePercent, useUpdate, useUpdateError } from "../components/useUpdate";
+import { TranscriptionModel } from "../components/TranscriptionModel";
 import { useProviderForm } from "../components/useProviderForm";
 import { useT } from "../i18n/context";
 import {
@@ -81,11 +82,12 @@ function Section({
 }
 
 export function SettingsPage() {
+  const { settings } = useParler();
   const { t } = useT();
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title={t("settings.title")} subtitle={t("settings.subtitle")} />
-      <Transcription />
+      <Transcription key={settings.provider} />
       <Shortcut />
       <MicrophoneSection />
       <TextSection />
@@ -131,7 +133,7 @@ function Transcription() {
           <Input
             value={form.baseUrl}
             onChange={(e) => form.setBaseUrl(e.target.value)}
-            onBlur={() => form.save()}
+            onBlur={form.save}
             placeholder={magpie ? "https://magpie.example.com/v1" : "http://localhost:8000/v1"}
             className="font-mono text-[13px]"
           />
@@ -139,7 +141,7 @@ function Transcription() {
       )}
 
       {onLocal ? (
-        <LocalModelField local={local} />
+        <LocalModelField key={local.chosen?.id} local={local} />
       ) : (
         <Field
           label={t("settings.transcription.apiKey")}
@@ -225,21 +227,25 @@ function Transcription() {
       {!onLocal && (
         <div className="py-3.5 last:pb-0">
           <Disclosure label={t("settings.transcription.advanced")}>
-            <Field label={t("settings.transcription.model")} hint={t("settings.transcription.modelHint")}>
-              <Input
-                value={form.model}
-                list={`models-${provider.id}`}
-                onChange={(e) => form.setModel(e.target.value)}
-                onBlur={() => form.save()}
-                placeholder={provider.defaultModel}
-                className="font-mono text-[13px]"
-              />
-              <datalist id={`models-${provider.id}`}>
-                {provider.models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </Field>
+            {magpie || custom ? (
+              <TranscriptionModel form={form} />
+            ) : (
+              <Field label={t("settings.transcription.model")} hint={t("settings.transcription.modelHint")}>
+                <Input
+                  value={form.model}
+                  list={`models-${provider.id}`}
+                  onChange={(e) => form.setModel(e.target.value)}
+                  onBlur={() => form.save()}
+                  placeholder={provider.defaultModel}
+                  className="font-mono text-[13px]"
+                />
+                <datalist id={`models-${provider.id}`}>
+                  {provider.models.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </Field>
+            )}
           </Disclosure>
         </div>
       )}

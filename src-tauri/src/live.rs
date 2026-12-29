@@ -9,9 +9,10 @@ use tauri::async_runtime::{self, JoinHandle};
 use tokio::sync::mpsc;
 
 const SECOND: usize = SAMPLE_RATE as usize;
-const MIN: usize = 12 * SECOND;
-const MAX: usize = 24 * SECOND;
-const PAUSE: usize = SECOND / 4;
+const MIN: usize = 60 * SECOND;
+const MAX: usize = 90 * SECOND;
+const PAUSE: usize = SECOND * 600 / 1000;
+const LOOKBACK: usize = 10 * SECOND;
 
 // Only look for a cut after a phrase. Continuous speech gets the quietest nearby window.
 fn cut(samples: &[f32]) -> Option<usize> {
@@ -19,16 +20,15 @@ fn cut(samples: &[f32]) -> Option<usize> {
         return None;
     }
     if samples.len() >= MAX {
-        let start = MAX - 4 * SECOND;
-        let (windows, _) = samples[start..MAX].as_chunks::<PAUSE>();
-        let (index, _) = windows
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| audio::rms(*a).total_cmp(&audio::rms(*b)))?;
-        return Some(start + index * PAUSE + PAUSE / 2);
+        let (start, _) = (MAX - LOOKBACK..=MAX - PAUSE)
+            .rev()
+            .step_by(SECOND / 10)
+            .map(|i| (i, audio::rms(&samples[i..i + PAUSE])))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        return Some(start + PAUSE / 2);
     }
     let tail = samples.len() - PAUSE;
-    (audio::rms(&samples[tail..]) < 0.005).then_some(tail + PAUSE / 2)
+    (audio::rms(&samples[tail..]) < 0.005).then_some((tail + PAUSE / 2).max(MIN))
 }
 
 pub struct Live {
@@ -109,6 +109,7 @@ async fn transcribe(
             continue;
         }
         let wav = Bytes::from(audio::encode_wav(&samples));
+        drop(samples);
         let part = providers::send_with_retry(&request, wav, Duration::from_millis(500)).await?;
         append(&mut text, &part);
     }
@@ -147,11 +148,18 @@ mod tests {
 
     #[test]
     fn waits_for_a_pause_and_bounds_continuous_speech() {
-        let mut audio = vec![0.25; MIN];
+        let mut audio = vec![0.0; 60 * SECOND];
+        assert_eq!(cut(&audio[..audio.len() - 1]), None);
+        assert_eq!(cut(&audio), Some(60 * SECOND));
+        audio.fill(0.25);
+        audio.extend(vec![0.0; PAUSE - audio::FRAME]);
         assert_eq!(cut(&audio), None);
-        audio.extend(vec![0.0; PAUSE]);
+        audio.extend([0.0; audio::FRAME]);
         assert_eq!(cut(&audio), Some(MIN + PAUSE / 2));
-        audio.resize(MAX, 0.25);
+        audio.resize(90 * SECOND, 0.25);
+        assert_eq!(cut(&audio[..audio.len() - 1]), None);
+        audio[80 * SECOND..80 * SECOND + PAUSE].fill(0.01);
+        assert_eq!(cut(&audio), Some(80 * SECOND + PAUSE / 2));
         audio[MAX - PAUSE..].fill(0.001);
         assert_eq!(cut(&audio), Some(MAX - PAUSE / 2));
     }

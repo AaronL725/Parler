@@ -54,6 +54,10 @@ export type TranscribeError =
   /** Transcribing on this computer: the engine itself failed. */
   | { kind: "localFailed"; provider: string; detail: string };
 
+export interface TranscriptionModels {
+  listed: string[];
+  suggested: string | null;
+}
 
 export const MAGPIE = "magpie";
 
@@ -217,6 +221,8 @@ export const api = {
   saveSettings: (settings: Settings) =>
     invoke<Settings>("save_settings", { settings }),
   getProviders: () => invoke<Provider[]>("get_providers"),
+  listTranscriptionModels: (provider: string, baseUrl: string, apiKey: string) =>
+    invoke<TranscriptionModels>("list_transcription_models", { provider, baseUrl, apiKey }),
   testProvider: (settings: Settings) =>
     invoke<null>("test_provider", { settings }),
   listMicrophones: () => invoke<Microphone[]>("list_microphones"),

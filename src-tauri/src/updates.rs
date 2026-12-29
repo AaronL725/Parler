@@ -9,10 +9,9 @@
 //! `PARLER_DISABLE_UPDATER=1` turns all of this off, for packagers that update
 //! Parler themselves (Nix, distributions).
 
-use crate::dictation::{State as DictationState, StatusState};
+use crate::dictation::Dictation;
 use serde::Serialize;
 use std::sync::Mutex;
-use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
@@ -20,8 +19,6 @@ use tauri_plugin_updater::{Error, Update, UpdaterExt};
 /// Leaves launch to the things that matter first.
 const FIRST_CHECK: Duration = Duration::from_secs(8);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-/// How often an update ready to install looks for the end of a dictation.
-const DICTATION_POLL: Duration = Duration::from_millis(500);
 /// Progress events, at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(120);
 
@@ -97,7 +94,7 @@ impl From<&Error> for UpdateError {
 pub struct Updates {
     status: Mutex<UpdateStatus>,
     /// The update found by the last check, ready to install.
-    pending: Mutex<Option<Update>>,
+    pending: tokio::sync::Mutex<Option<Update>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -142,31 +139,29 @@ pub fn start(app: &AppHandle) {
         } else {
             UpdateStatus::Idle
         }),
-        pending: Mutex::new(None),
+        pending: tokio::sync::Mutex::new(None),
     });
     if disabled {
         log::info!("Updates are turned off (PARLER_DISABLE_UPDATER)");
         return;
     }
     let app = app.clone();
-    let spawned = thread::Builder::new()
-        .name("updates".into())
-        .spawn(move || {
-            thread::sleep(FIRST_CHECK);
-            loop {
-                tauri::async_runtime::block_on(check(&app, false));
-                thread::sleep(CHECK_EVERY);
-            }
-        });
-    if let Err(e) = spawned {
-        log::warn!("Could not schedule update checks: {e}");
-    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(FIRST_CHECK).await;
+        loop {
+            check(&app, false).await;
+            tokio::time::sleep(CHECK_EVERY).await;
+        }
+    });
 }
 
 /// Asks whether a newer Parler is published. A check from the window shows
 /// its outcome, failures included; a background one only reports news.
 pub async fn check(app: &AppHandle, manual: bool) -> UpdateStatus {
     let updates = app.state::<Updates>();
+    let Ok(mut pending) = updates.pending.try_lock() else {
+        return updates.status();
+    };
     let current = updates.status();
     if matches!(
         current,
@@ -185,11 +180,11 @@ pub async fn check(app: &AppHandle, manual: bool) -> UpdateStatus {
         Ok(Some(update)) => {
             log::info!("Parler {} is available", update.version);
             let version = update.version.clone();
-            *lock(&updates.pending) = Some(update);
+            *pending = Some(update);
             UpdateStatus::Available { version }
         }
         Ok(None) => {
-            *lock(&updates.pending) = None;
+            *pending = None;
             UpdateStatus::UpToDate
         }
         Err(e) => {
@@ -211,7 +206,8 @@ pub async fn check(app: &AppHandle, manual: bool) -> UpdateStatus {
 /// dictation is under way, and restarts Parler.
 pub async fn install(app: &AppHandle) -> Result<(), UpdateError> {
     let updates = app.state::<Updates>();
-    let Some(update) = lock(&updates.pending).take() else {
+    let pending = updates.pending.lock().await;
+    let Some(update) = pending.as_ref() else {
         return Err(UpdateError::Failed {
             detail: "no update to install".to_string(),
         });
@@ -250,12 +246,10 @@ pub async fn install(app: &AppHandle) -> Result<(), UpdateError> {
         Err(e) => return Err(fail(app, &updates, update, &e)),
     };
 
-    // Never in the middle of a dictation.
-    let mut waiting = false;
-    while dictating(app) {
-        if !waiting {
-            waiting = true;
-            log::info!("Parler {version} will install once this dictation ends");
+    let dictation = app.state::<Dictation>();
+    let _idle = match dictation.activity.try_write() {
+        Ok(idle) => idle,
+        Err(_) => {
             updates.set(
                 app,
                 UpdateStatus::Restarting {
@@ -263,9 +257,9 @@ pub async fn install(app: &AppHandle) -> Result<(), UpdateError> {
                     waiting: true,
                 },
             );
+            dictation.activity.write().await
         }
-        tokio::time::sleep(DICTATION_POLL).await;
-    }
+    };
     updates.set(
         app,
         UpdateStatus::Restarting {
@@ -281,11 +275,10 @@ pub async fn install(app: &AppHandle) -> Result<(), UpdateError> {
 }
 
 /// Reports a failed install, keeping the update so it can be tried again.
-fn fail(app: &AppHandle, updates: &Updates, update: Update, error: &Error) -> UpdateError {
+fn fail(app: &AppHandle, updates: &Updates, update: &Update, error: &Error) -> UpdateError {
     log::warn!("Update to {} failed: {error}", update.version);
     let error = UpdateError::from(error);
     let version = Some(update.version.clone());
-    *lock(&updates.pending) = Some(update);
     updates.set(
         app,
         UpdateStatus::Failed {
@@ -294,12 +287,6 @@ fn fail(app: &AppHandle, updates: &Updates, update: Update, error: &Error) -> Up
         },
     );
     error
-}
-
-fn dictating(app: &AppHandle) -> bool {
-    let status = app.state::<StatusState>();
-    let state = status.0.lock().unwrap_or_else(|e| e.into_inner()).state;
-    state != DictationState::Idle
 }
 
 #[cfg(test)]

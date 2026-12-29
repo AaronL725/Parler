@@ -109,6 +109,10 @@ body,
   animation: rise 0.18s ease-out;
 }
 
+.pill.out * {
+  animation-play-state: paused;
+}
+
 @keyframes pulse {
   0%,
   100% {

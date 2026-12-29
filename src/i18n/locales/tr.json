@@ -40,7 +40,7 @@
     "fireworks": "Hızlı ve uygun fiyatlı Whisper v3",
     "custom": "OpenAI uyumlu kendi sunucunuz",
     "local": "Gizli ve ücretsiz · çevrimdışı çalışır",
-    "magpie": "Warp Voice · Wispr Flow"
+    "magpie": "Ağ geçidiniz üzerinden konuşma tanıma"
   },
   "local": {
     "title": "Bu bilgisayarda yazıya dökme",
@@ -263,6 +263,10 @@
       "advanced": "Gelişmiş seçenekler",
       "model": "Model",
       "modelHint": "Listeden birini seçin ya da hizmetin sunduğu herhangi bir modelin adını yazın.",
+      "detect": "Tara",
+      "enterModel": "Model kimliğini gir…",
+      "unlisted": "{id} · Listede yok",
+      "modelCount": "Bulunan konuşma tanıma modeli sayısı: {count}",
       "baseUrl": "Sunucu adresi",
       "baseUrlHint": "/v1 dahil, /audio/transcriptions hariç.",
       "live": "Kayıt sırasında yazıya dök",

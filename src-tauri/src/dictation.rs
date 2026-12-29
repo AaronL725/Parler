@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+use transcribe_cpp::CancelToken;
 
 /// In smart mode, a press held at least this long is push-to-talk; a shorter
 /// tap keeps recording until the next press.
@@ -39,9 +41,9 @@ const PENDING_DIR: &str = "pending";
 
 pub enum Event {
     /// The dictation shortcut went down.
-    Press,
+    Press(Instant),
     /// The dictation shortcut came up.
-    Release,
+    Release(Instant),
     /// Start or stop, from the tray, the window or `parler --toggle`.
     Toggle,
     /// Esc, while dictating: twice in a row cancels.
@@ -151,6 +153,7 @@ pub struct StatusState(pub Mutex<Status>);
 pub struct Dictation {
     tx: Sender<Event>,
     pending: Arc<Pending>,
+    pub activity: Arc<RwLock<()>>,
 }
 
 impl Dictation {
@@ -161,6 +164,7 @@ impl Dictation {
             .expect("the setup resolves the data directory first")
             .join(PENDING_DIR);
         let pending = Arc::new(Pending::load(dir));
+        let activity = Arc::new(RwLock::new(()));
         let (tx, rx) = mpsc::channel();
         let controller = Controller {
             app: app.clone(),
@@ -170,6 +174,9 @@ impl Dictation {
             next_recorder: 0,
             session: 0,
             upload: None,
+            task: Arc::default(),
+            activity: activity.clone(),
+            active: None,
             pending: pending.clone(),
             resending: None,
             last_failed: None,
@@ -179,7 +186,11 @@ impl Dictation {
             .name("dictation".into())
             .spawn(move || controller.run(rx))
             .expect("the dictation thread must start");
-        Self { tx, pending }
+        Self {
+            tx,
+            pending,
+            activity,
+        }
     }
 
     pub fn send(&self, event: Event) {
@@ -210,6 +221,37 @@ struct Recording {
     settings: Settings,
 }
 
+#[derive(Default)]
+struct Transcription {
+    cancel: CancelToken,
+    backup: Mutex<Option<u64>>,
+}
+
+impl Transcription {
+    fn backup(&self, pending: &Pending, speech: &Speech) -> Option<u64> {
+        let mut backup = self
+            .backup
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        *backup = Some(pending.backup(&speech.wav, speech.duration_ms));
+        *backup
+    }
+
+    fn cancel(&self, pending: &Pending) {
+        self.cancel.cancel();
+        let mut backup = self
+            .backup
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(id) = backup.take() {
+            pending.remove(id);
+        }
+    }
+}
+
 struct Controller {
     app: AppHandle,
     tx: Sender<Event>,
@@ -220,6 +262,9 @@ struct Controller {
     /// session is dropped.
     session: u64,
     upload: Option<tauri::async_runtime::JoinHandle<()>>,
+    task: Arc<Transcription>,
+    activity: Arc<RwLock<()>>,
+    active: Option<OwnedRwLockReadGuard<()>>,
     /// Dictations that couldn't be sent, on disk.
     pending: Arc<Pending>,
     /// The unsent dictation being sent again from the window: its text is
@@ -241,6 +286,9 @@ impl Controller {
             if panic::catch_unwind(AssertUnwindSafe(|| self.handle(event))).is_err() {
                 self.recover();
             }
+            if matches!(self.phase, Phase::Idle) {
+                self.active = None;
+            }
         }
     }
 
@@ -260,9 +308,17 @@ impl Controller {
     }
 
     fn handle(&mut self, event: Event) {
+        if matches!(self.phase, Phase::Idle)
+            && matches!(event, Event::Press(_) | Event::Toggle | Event::Retry(_))
+        {
+            let Ok(active) = self.activity.clone().try_read_owned() else {
+                return;
+            };
+            self.active = Some(active);
+        }
         match event {
-            Event::Press => self.press(),
-            Event::Release => self.release(),
+            Event::Press(at) => self.press(at),
+            Event::Release(at) => self.release(at),
             Event::Toggle => self.toggle(),
             Event::Escape => self.escape(),
             Event::Retry(id) => self.retry(id),
@@ -348,11 +404,11 @@ impl Controller {
             .is_some_and(|recording| recording.id == recorder_id)
     }
 
-    fn press(&mut self) {
+    fn press(&mut self, at: Instant) {
         match self.phase {
             Phase::Idle => {
                 let latched = self.settings().shortcut_mode == ShortcutMode::Toggle;
-                self.start(latched);
+                self.start(latched, at);
             }
             // Stopped when the key comes back up, with all it heard.
             Phase::Recording {
@@ -372,7 +428,7 @@ impl Controller {
         }
     }
 
-    fn release(&mut self) {
+    fn release(&mut self, at: Instant) {
         let Phase::Recording {
             pressed_at,
             latched,
@@ -390,7 +446,7 @@ impl Controller {
         }
         match self.settings().shortcut_mode {
             ShortcutMode::Hold => self.finish(),
-            ShortcutMode::Smart if pressed_at.elapsed() >= HOLD_THRESHOLD => self.finish(),
+            ShortcutMode::Smart if at.duration_since(pressed_at) >= HOLD_THRESHOLD => self.finish(),
             ShortcutMode::Smart | ShortcutMode::Toggle => {
                 self.phase = Phase::Recording {
                     pressed_at,
@@ -403,13 +459,13 @@ impl Controller {
 
     fn toggle(&mut self) {
         match self.phase {
-            Phase::Idle => self.start(true),
+            Phase::Idle => self.start(true, Instant::now()),
             Phase::Recording { .. } => self.finish(),
             Phase::Transcribing => {}
         }
     }
 
-    fn start(&mut self, latched: bool) {
+    fn start(&mut self, latched: bool, pressed_at: Instant) {
         let settings = self.settings();
         // Recording is pointless until a provider is set up: say so instead.
         let request = match Request::from_settings(&settings) {
@@ -439,7 +495,7 @@ impl Controller {
                     settings,
                 });
                 self.phase = Phase::Recording {
-                    pressed_at: Instant::now(),
+                    pressed_at,
                     latched,
                     stopping: false,
                 };
@@ -485,27 +541,22 @@ impl Controller {
         let session = self.session;
         let tx = self.tx.clone();
         let pending = self.pending.clone();
-        let remote = live.is_some() || settings.provider != local::ID;
+        let task = self.task.clone();
         let job = tauri::async_runtime::spawn(async move {
-            let (outcome, kept) = match (prepare(&samples), live) {
-                (Ok(speech), Some(live)) => (finish_live(live, &samples, speech).await, None),
-                (Ok(speech), None) => {
-                    let kept = keep_while_local(&settings, &pending, &speech);
-                    (send(&settings, speech, RETRY_AFTER).await, kept)
-                }
-                (Err(outcome), _) => (outcome, None),
-            };
+            let (outcome, kept) = send_recording(samples, live, &settings, &pending, &task).await;
             let _ = tx.send(Event::Finished {
                 session,
                 outcome,
                 kept,
             });
         });
-        self.upload = remote.then_some(job);
+        self.upload = Some(job);
     }
 
     /// Moves to transcribing, on the pill and in the window.
     fn begin_sending(&mut self) {
+        self.task = Arc::default();
+        self.escaped_at = None;
         self.session += 1;
         self.phase = Phase::Transcribing;
         overlay::show(&self.app, OverlayPhase::Transcribing, self.sounds());
@@ -517,22 +568,20 @@ impl Controller {
         let settings = self.settings();
         let session = self.session;
         let tx = self.tx.clone();
-        let remote = settings.provider != local::ID;
+        let task = self.task.clone();
         let job = tauri::async_runtime::spawn(async move {
-            let outcome = send(&settings, speech, RETRY_AFTER).await;
+            let outcome = send(&settings, speech, RETRY_AFTER, &task.cancel).await;
             let _ = tx.send(Event::Finished {
                 session,
                 outcome,
                 kept: None,
             });
         });
-        self.upload = remote.then_some(job);
+        self.upload = Some(job);
     }
 
     fn finished(&mut self, session: u64, outcome: Outcome, kept: Option<u64>) {
         if session != self.session || !matches!(self.phase, Phase::Transcribing) {
-            // Cancelled: what was kept meanwhile goes with it.
-            self.forget_kept(kept);
             return;
         }
         self.upload = None;
@@ -544,13 +593,30 @@ impl Controller {
             } => {
                 self.end();
                 overlay::hide(&self.app);
-                self.forget_kept(kept);
-                self.forget_resent();
-                self.app
+                let saved = self
+                    .app
                     .state::<History>()
                     .add(text.clone(), duration_ms, provider);
-                history::notify(&self.app);
-                self.publish(State::Idle, None);
+                match saved {
+                    Ok(()) => {
+                        self.forget_kept(kept);
+                        self.forget_resent();
+                        history::notify(&self.app);
+                        self.publish(State::Idle, None);
+                    }
+                    Err(error) => {
+                        log::warn!("Could not save transcript: {error}");
+                        let error = TranscribeError::LocalFailed {
+                            provider: local::LABEL.into(),
+                            detail: error.to_string(),
+                        };
+                        if let Some(id) = self.resending.or(kept) {
+                            self.last_failed = self.pending.failed_again(id, &error).then_some(id);
+                            self.pending_changed();
+                        }
+                        self.report(Problem::Transcription { error });
+                    }
+                }
                 self.deliver(text, self.settings().output);
             }
             Outcome::Silence => {
@@ -595,7 +661,7 @@ impl Controller {
             Some(id) => self.pending.failed_again(id, error).then_some(id),
             None => Some(
                 self.pending
-                    .save(speech.wav.to_vec(), speech.duration_ms, error.clone()),
+                    .save(&speech.wav, speech.duration_ms, error.clone()),
             ),
         };
         self.pending_changed();
@@ -631,7 +697,7 @@ impl Controller {
             .emit_to("main", "parler://pending", self.pending.list());
     }
 
-    fn deliver(&self, text: String, output: Output) {
+    fn deliver(&mut self, text: String, output: Output) {
         // A retry is started from Parler's own window: pasting would type
         // into Parler, so the text goes to the clipboard.
         if self.resending.is_some() || output == Output::Copy {
@@ -642,7 +708,9 @@ impl Controller {
         }
         let app = self.app.clone();
         let tx = self.tx.clone();
+        let active = self.active.take();
         thread::spawn(move || {
+            let _active = active;
             if let Err(error) = paste::paste(&app, &with_trailing_space(&text)) {
                 log::warn!("Paste failed: {error:?}");
                 let _ = tx.send(Event::PasteFailed(error));
@@ -666,6 +734,7 @@ impl Controller {
 
     fn abort_upload(&mut self) {
         if let Some(upload) = self.upload.take() {
+            self.task.cancel(&self.pending);
             upload.abort();
         }
     }
@@ -698,12 +767,27 @@ impl Controller {
         let Some(id) = id.or(self.last_failed) else {
             return;
         };
-        let Some((unsent, wav)) = self.pending.get(id) else {
-            // Its audio is gone: nothing left to send.
-            if self.pending.remove(id) {
+        let (unsent, wav) = match self.pending.get(id) {
+            Ok(saved) => saved,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.pending.remove(id);
                 self.pending_changed();
+                self.publish(State::Idle, None);
+                return;
             }
-            return;
+            Err(e) => {
+                self.last_failed = Some(id);
+                self.fail(
+                    Problem::Transcription {
+                        error: TranscribeError::LocalFailed {
+                            provider: local::LABEL.into(),
+                            detail: e.to_string(),
+                        },
+                    },
+                    false,
+                );
+                return;
+            }
         };
         self.resending = Some(id);
         self.last_failed = None;
@@ -777,8 +861,8 @@ fn is_second_escape(last: Option<Instant>, now: Instant) -> bool {
     last.is_some_and(|at| now.duration_since(at) < ESCAPE_AGAIN)
 }
 
-/// The speech in a recording, ready to send, or why there is none.
-fn prepare(samples: &[f32]) -> Result<Speech, Outcome> {
+/// Trim the recording without encoding it. Live uploads use the original offsets.
+fn prepare(samples: &[f32]) -> Result<&[f32], Outcome> {
     if audio::is_digital_silence(samples) {
         return Err(Outcome::NoSound);
     }
@@ -786,57 +870,107 @@ fn prepare(samples: &[f32]) -> Result<Speech, Outcome> {
         log::info!("Nothing heard in {} samples", samples.len());
         return Err(Outcome::Silence);
     };
-    Ok(Speech {
-        duration_ms: speech.len() as u64 * 1000 / audio::SAMPLE_RATE as u64,
-        wav: audio::encode_wav(speech).into(),
-    })
+    Ok(speech)
+}
+
+async fn send_recording(
+    samples: Vec<f32>,
+    live: Option<Live>,
+    settings: &Settings,
+    pending: &Pending,
+    task: &Transcription,
+) -> (Outcome, Option<u64>) {
+    let trimmed = match prepare(&samples) {
+        Ok(trimmed) => trimmed,
+        Err(outcome) => return (outcome, None),
+    };
+    let duration_ms = trimmed.len() as u64 * 1000 / audio::SAMPLE_RATE as u64;
+    if let Some(live) = live {
+        // Live uses the original recording, including words below the trim threshold.
+        let outcome = finish_live(live, &samples, duration_ms, || {
+            audio::encode_wav(&samples).into()
+        })
+        .await;
+        return (outcome, None);
+    }
+    let speech = Speech {
+        wav: audio::encode_wav(trimmed).into(),
+        duration_ms,
+    };
+    drop(samples);
+    let kept = keep_while_local(settings, pending, &speech, task);
+    (
+        send(settings, speech, RETRY_AFTER, &task.cancel).await,
+        kept,
+    )
 }
 
 /// On this computer, a native crash (a GPU driver, the model) would end
 /// Parler and the dictation with it. So the speech is kept first, among the
 /// dictations that couldn't be sent, which survive a restart; it leaves the
 /// store once transcribed or cancelled. Its id.
-fn keep_while_local(settings: &Settings, pending: &Pending, speech: &Speech) -> Option<u64> {
+fn keep_while_local(
+    settings: &Settings,
+    pending: &Pending,
+    speech: &Speech,
+    task: &Transcription,
+) -> Option<u64> {
     if settings.provider != local::ID {
         return None;
     }
-    Some(pending.save(
-        speech.wav.to_vec(),
-        speech.duration_ms,
-        local::interrupted(),
-    ))
+    task.backup(pending, speech)
 }
 
-async fn finish_live(live: Live, samples: &[f32], speech: Speech) -> Outcome {
+async fn finish_live(
+    live: Live,
+    samples: &[f32],
+    duration_ms: u64,
+    recovery_wav: impl FnOnce() -> bytes::Bytes,
+) -> Outcome {
     let started = Instant::now();
     match live.finish(samples).await {
         Ok(text) if text.is_empty() => Outcome::Silence,
         Ok(text) => {
             log::info!(
                 "Magpie finished {:.1}s of speech in {} ms after stop",
-                speech.duration_ms as f64 / 1000.0,
+                duration_ms as f64 / 1000.0,
                 started.elapsed().as_millis()
             );
             Outcome::Text {
                 text,
-                duration_ms: speech.duration_ms,
+                duration_ms,
                 provider: "Magpie".into(),
             }
         }
-        Err(error) => Outcome::Failed { error, speech },
+        Err(error) => Outcome::Failed {
+            error,
+            speech: Speech {
+                wav: recovery_wav(),
+                duration_ms,
+            },
+        },
     }
 }
 
 /// Both attempts use the service selected when this dictation began.
-async fn send(settings: &Settings, speech: Speech, retry_after: Duration) -> Outcome {
-    let request = match Request::from_settings(settings) {
+async fn send(
+    settings: &Settings,
+    speech: Speech,
+    retry_after: Duration,
+    cancel: &CancelToken,
+) -> Outcome {
+    let mut request = match Request::from_settings(settings) {
         Ok(request) => request,
         Err(error) => return Outcome::Failed { error, speech },
     };
+    request.set_cancel_token(cancel);
     // Saved dictations can outgrow the original plugin's 12 MiB request limit.
     if request.warp_voice() && (speech.wav.len() > 12 * 1024 * 1024 || settings.live_dictation) {
         if let Some(samples) = providers::decode_wav(&speech.wav) {
-            return finish_live(Live::new(request), &samples, speech).await;
+            return finish_live(Live::new(request), &samples, speech.duration_ms, || {
+                speech.wav
+            })
+            .await;
         }
     }
     let started = Instant::now();
@@ -933,7 +1067,78 @@ mod tests {
         let mut samples = tone(1.0, 0.001);
         samples.extend(tone(2.0, 0.3));
         let speech = prepare(&samples).ok().expect("speech to send");
-        assert!((2000..2800).contains(&speech.duration_ms));
+        assert!((32_000..44_800).contains(&speech.len()));
+    }
+
+    #[test]
+    fn live_recovery_includes_a_quiet_final_word() {
+        let (url, server) = one_shot_server("401 Unauthorized", "{}");
+        let mut settings = Settings {
+            magpie_base_url: url,
+            live_dictation: true,
+            ..Settings::default()
+        };
+        settings
+            .api_keys
+            .insert(providers::MAGPIE.into(), "test".into());
+        let mut live = Live::new(Request::from_settings(&settings).unwrap());
+        let mut audio = vec![0.2; 60 * audio::SAMPLE_RATE as usize];
+        audio.extend(vec![0.0; 9600]);
+        live.push(&audio);
+        audio.extend(vec![0.012; 2000]);
+        let expected = audio::encode_wav(&audio);
+        let pending = Pending::load(
+            std::env::temp_dir().join(format!("parler-quiet-{}", std::process::id())),
+        );
+        let (outcome, _) = tauri::async_runtime::block_on(send_recording(
+            audio,
+            Some(live),
+            &settings,
+            &pending,
+            &Transcription::default(),
+        ));
+        server.join().unwrap();
+        let Outcome::Failed { speech, .. } = outcome else {
+            panic!("missing recovery audio")
+        };
+        assert_eq!(speech.wav.len(), expected.len());
+        assert_eq!(speech.wav, expected);
+    }
+
+    #[test]
+    fn live_only_needs_the_full_wav_for_recovery() {
+        let samples = tone(1.0, 0.3);
+        for (status, body) in [("200 OK", r#"{"text":"Done"}"#), ("401 Unauthorized", "{}")] {
+            let (url, server) = one_shot_server(status, body);
+            let mut settings = Settings {
+                magpie_base_url: url,
+                ..Settings::default()
+            };
+            settings
+                .api_keys
+                .insert(providers::MAGPIE.into(), "test".into());
+            let live = Live::new(Request::from_settings(&settings).unwrap());
+            let outcome = tauri::async_runtime::block_on(finish_live(live, &samples, 1000, || {
+                assert_eq!(status, "401 Unauthorized");
+                audio::encode_wav(&samples).into()
+            }));
+            server.join().unwrap();
+            match outcome {
+                Outcome::Text {
+                    text,
+                    duration_ms: 1000,
+                    ..
+                } => assert_eq!(text, "Done"),
+                Outcome::Failed {
+                    error: TranscribeError::Unauthorized { .. },
+                    speech,
+                } => {
+                    assert_eq!(speech.duration_ms, 1000);
+                    assert_eq!(speech.wav, audio::encode_wav(&samples));
+                }
+                _ => panic!("unexpected response to {status}"),
+            }
+        }
     }
 
     fn custom(base_url: String) -> Settings {
@@ -953,8 +1158,12 @@ mod tests {
 
     fn send_once(status: &str, body: &str, retry_after: Duration) -> Outcome {
         let (base_url, server) = one_shot_server(status, body);
-        let outcome =
-            tauri::async_runtime::block_on(send(&custom(base_url), speech(), retry_after));
+        let outcome = tauri::async_runtime::block_on(send(
+            &custom(base_url),
+            speech(),
+            retry_after,
+            &CancelToken::new(),
+        ));
         server.join().unwrap();
         outcome
     }
@@ -1000,7 +1209,12 @@ mod tests {
         current
             .models
             .insert(providers::CUSTOM.into(), "model-b".into());
-        let result = tauri::async_runtime::block_on(send(&captured, speech(), Duration::ZERO));
+        let result = tauri::async_runtime::block_on(send(
+            &captured,
+            speech(),
+            Duration::ZERO,
+            &CancelToken::new(),
+        ));
         let Outcome::Failed {
             speech,
             error: TranscribeError::Rejected { status: 503, .. },
@@ -1009,7 +1223,12 @@ mod tests {
             panic!("both attempts must go to the original service");
         };
         original.join().unwrap();
-        let result = tauri::async_runtime::block_on(send(&current, speech, Duration::ZERO));
+        let result = tauri::async_runtime::block_on(send(
+            &current,
+            speech,
+            Duration::ZERO,
+            &CancelToken::new(),
+        ));
         assert!(matches!(result, Outcome::Text {text, ..} if text == "Recovered"));
         assert!(second.join().unwrap().contains("model-b"));
     }
@@ -1020,7 +1239,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let pending = Pending::load(dir.clone());
         assert_eq!(
-            keep_while_local(&custom(String::new()), &pending, &speech()),
+            keep_while_local(
+                &custom(String::new()),
+                &pending,
+                &speech(),
+                &Transcription::default()
+            ),
             None
         );
 
@@ -1028,12 +1252,22 @@ mod tests {
             provider: local::ID.to_string(),
             ..Settings::default()
         };
-        let id = keep_while_local(&here, &pending, &speech()).unwrap();
+        let task = Transcription::default();
+        let id = keep_while_local(&here, &pending, &speech(), &task).unwrap();
         // What a restart after a crash would find.
         let after_a_crash = Pending::load(dir.clone()).list();
         assert_eq!(after_a_crash[0].id, id);
         assert_eq!(after_a_crash[0].error, local::interrupted());
-        assert!(pending.get(id).is_some_and(|(_, wav)| wav == speech().wav));
+        assert!(pending.get(id).is_ok_and(|(_, wav)| wav == speech().wav));
+        task.cancel(&pending);
+        assert!(Pending::load(dir.clone()).list().is_empty());
+        assert!(task.backup(&pending, &speech()).is_none());
+        let retry = pending.save(&[1, 2], 100, local::interrupted());
+        let resend = Transcription::default();
+        let worker = resend.cancel.clone();
+        resend.cancel(&pending);
+        assert!(worker.is_cancelled());
+        assert_eq!(Pending::load(dir.clone()).get(retry).unwrap().1, [1, 2]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1046,7 +1280,12 @@ mod tests {
             .unwrap()
             .port();
         let settings = custom(format!("http://127.0.0.1:{port}/v1"));
-        let outcome = tauri::async_runtime::block_on(send(&settings, speech(), Duration::ZERO));
+        let outcome = tauri::async_runtime::block_on(send(
+            &settings,
+            speech(),
+            Duration::ZERO,
+            &CancelToken::new(),
+        ));
         assert!(matches!(
             outcome,
             Outcome::Failed {

@@ -11,17 +11,20 @@ import { useParler } from "../state";
 export function useLocalModels() {
   const { settings, update } = useParler();
   const [models, setModels] = useState<LocalModel[]>([]);
+  const active = settings.provider === LOCAL;
 
   useEffect(() => {
+    if (!active) return;
     const unlisten = events.localModels(setModels);
     return () => {
       unlisten.then((stop) => stop()).catch(() => {});
     };
-  }, []);
+  }, [active]);
   // Which one is recommended follows the language settings.
   useEffect(() => {
+    if (!active) return;
     api.localModels().then(setModels).catch(() => {});
-  }, [settings.language, settings.uiLanguage]);
+  }, [active, settings.language, settings.uiLanguage]);
 
   const picked = settings.models[LOCAL]?.trim();
   const chosen = models.find((m) => m.id === picked) ?? models.find((m) => m.recommended) ?? models[0];
@@ -36,7 +39,7 @@ export function useLocalModels() {
   };
 
   const pin = (id: LocalModelId) => {
-    if (settings.models[LOCAL] !== id) update({ models: { ...settings.models, [LOCAL]: id } });
+    if (settings.models[LOCAL] !== id) update({ models: { [LOCAL]: id } });
   };
 
   const download = (id: LocalModelId) => {

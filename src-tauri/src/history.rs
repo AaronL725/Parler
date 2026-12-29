@@ -44,13 +44,8 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     crate::settings::read_or_set_aside(path).unwrap_or_default()
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) {
-    let written = serde_json::to_vec(value)
-        .map_err(std::io::Error::other)
-        .and_then(|json| crate::settings::write_private(path, &json));
-    if let Err(e) = written {
-        log::warn!("Could not save {}: {e}", path.display());
-    }
+fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
+    crate::settings::write_private(path, &serde_json::to_vec(value)?)
 }
 
 impl History {
@@ -78,7 +73,15 @@ impl History {
         self.lock().clone()
     }
 
-    pub fn add(&self, text: String, duration_ms: u64, provider: String) {
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    pub fn latest_text(&self) -> Option<String> {
+        self.lock().first().map(|entry| entry.text.clone())
+    }
+
+    pub fn add(&self, text: String, duration_ms: u64, provider: String) -> std::io::Result<()> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -95,30 +98,41 @@ impl History {
                 provider,
             },
         );
+        let saved = write_json(&self.path, &entries[..entries.len().min(self.limit)]);
+        if let Err(error) = saved {
+            entries.remove(0);
+            return Err(error);
+        }
         entries.truncate(self.limit);
-        self.save(&entries);
 
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.dictations += 1;
         stats.words += count_words(&entries[0].text);
         stats.speech_ms += duration_ms;
-        write_json(&self.stats_path, &*stats);
+        if let Err(error) = write_json(&self.stats_path, &*stats) {
+            log::warn!("Could not save dictation totals: {error}");
+        }
+        Ok(())
     }
 
-    pub fn remove(&self, id: u64) {
+    pub fn remove(&self, id: u64) -> std::io::Result<()> {
         let mut entries = self.lock();
-        entries.retain(|e| e.id != id);
-        self.save(&entries);
+        let Some(index) = entries.iter().position(|entry| entry.id == id) else {
+            return Ok(());
+        };
+        let removed = entries.remove(index);
+        if let Err(error) = write_json(&self.path, &*entries) {
+            entries.insert(index, removed);
+            return Err(error);
+        }
+        Ok(())
     }
 
-    pub fn clear(&self) {
+    pub fn clear(&self) -> std::io::Result<()> {
         let mut entries = self.lock();
+        crate::settings::write_private(&self.path, b"[]")?;
         entries.clear();
-        self.save(&entries);
-    }
-
-    fn save(&self, entries: &[Entry]) {
-        write_json(&self.path, &entries);
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
@@ -176,7 +190,7 @@ mod tests {
         fs::write(&path, "[{\"id\": 1, \"text\": \"cut off").unwrap();
         let history = History::load(path.clone());
         assert!(history.entries().is_empty());
-        history.add("after".into(), 1000, "Groq".into());
+        history.add("after".into(), 1000, "Groq".into()).unwrap();
         assert!(fs::read_to_string(dir.join("history.json.broken"))
             .unwrap()
             .contains("cut off"));
@@ -188,17 +202,43 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("parler-history-{}", std::process::id()));
         let limit = 20;
         let history = History::load_with_limit(dir.join("history.json"), limit);
+        assert!(history.is_empty());
+        assert_eq!(history.latest_text(), None);
         for i in 0..(limit + 5) {
-            history.add(format!("entry {i}"), 1000, "Groq".into());
+            history
+                .add(format!("entry {i}"), 1000, "Groq".into())
+                .unwrap();
         }
         let entries = history.entries();
         assert_eq!(entries.len(), limit);
         assert_eq!(entries[0].text, format!("entry {}", limit + 4));
+        assert!(!history.is_empty());
+        assert_eq!(
+            history.latest_text().as_deref(),
+            Some(entries[0].text.as_str())
+        );
         assert!(entries.windows(2).all(|w| w[0].id > w[1].id));
 
         let reloaded = History::load(dir.join("history.json"));
         assert_eq!(reloaded.entries(), entries);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_previous_history_and_totals() {
+        let dir = std::env::temp_dir().join(format!("parler-history-io-{}", std::process::id()));
+        let path = dir.join("history.json");
+        let history = History::load_with_limit(path.clone(), 1);
+        history.add("saved".into(), 100, "Magpie".into()).unwrap();
+        let saved = history.entries();
+        fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        assert!(history.add("new".into(), 200, "Magpie".into()).is_err());
+        assert!(history.remove(saved[0].id).is_err());
+        assert!(history.clear().is_err());
+        assert_eq!(history.entries(), saved);
+        assert_eq!(History::load(path).entries(), saved);
+        assert_eq!(history.stats().dictations, 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -214,9 +254,11 @@ mod tests {
     fn totals_survive_clearing_the_history() {
         let dir = std::env::temp_dir().join(format!("parler-stats-{}", std::process::id()));
         let history = History::load(dir.join("history.json"));
-        history.add("bonjour tout le monde".into(), 1500, "Groq".into());
-        history.add("à demain".into(), 800, "Groq".into());
-        history.clear();
+        history
+            .add("bonjour tout le monde".into(), 1500, "Groq".into())
+            .unwrap();
+        history.add("à demain".into(), 800, "Groq".into()).unwrap();
+        history.clear().unwrap();
 
         let reloaded = History::load(dir.join("history.json"));
         assert!(reloaded.entries().is_empty());

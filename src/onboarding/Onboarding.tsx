@@ -22,6 +22,7 @@ import { LocalBanner, LocalModelCard, LocalModelSelect } from "../components/Loc
 import { useLocalModels, useSize } from "../components/useLocalModels";
 import { ShortcutField, useGlobeConflict } from "../components/ShortcutField";
 import { useKeycaps } from "../components/useKeycaps";
+import { TranscriptionModel } from "../components/TranscriptionModel";
 import { useProviderForm } from "../components/useProviderForm";
 import { useT } from "../i18n/context";
 import { api, LOCAL, MAGPIE } from "../lib/api";
@@ -89,7 +90,7 @@ export function Onboarding() {
       return <ProviderStep nav={nav} />;
     case "key":
       if (settings.provider === LOCAL) return <LocalStep nav={nav} />;
-      return <KeyStep nav={nav} />;
+      return <KeyStep key={settings.provider} nav={nav} />;
     case "permissions":
       return <PermissionsStep nav={nav} />;
     case "shortcut":
@@ -204,9 +205,8 @@ function ProviderStep({ nav }: { nav: Nav }) {
   const { t } = useT();
   const { settings, providers, provider, update } = useParler();
   const others = providers.filter((p) => p.id !== LOCAL);
-  const chooseLocal = () => {
-    update({ provider: LOCAL });
-    nav.next();
+  const chooseLocal = async () => {
+    if (!(await update({ provider: LOCAL }))) nav.next();
   };
 
   return (
@@ -258,7 +258,11 @@ function KeyStep({ nav }: { nav: Nav }) {
   // A key checked by Continue shows it is connected, then carries on.
   const [advancing, setAdvancing] = useState(false);
   useEffect(() => {
-    if (!advancing || form.check.state !== "ok") return;
+    if (form.check.state !== "ok") {
+      setAdvancing(false);
+      return;
+    }
+    if (!advancing) return;
     const timer = setTimeout(nav.next, 1400);
     return () => clearTimeout(timer);
   }, [advancing, form.check.state]);
@@ -300,7 +304,7 @@ function KeyStep({ nav }: { nav: Nav }) {
           <Input
             value={form.baseUrl}
             onChange={(e) => form.setBaseUrl(e.target.value)}
-            onBlur={() => form.save()}
+            onBlur={form.save}
             aria-label={t("settings.transcription.baseUrl")}
             placeholder={magpie ? "https://magpie.example.com/v1" : "http://localhost:8000/v1"}
             autoFocus
@@ -346,6 +350,11 @@ function KeyStep({ nav }: { nav: Nav }) {
           className="h-12 font-mono text-[14px]"
           autoFocus={!custom && !magpie}
         />
+        {(magpie || custom) && (
+          <Disclosure label={t("settings.transcription.advanced")}>
+            <TranscriptionModel form={form} />
+          </Disclosure>
+        )}
         {form.check.state === "ok" && (
           <Banner tone="success">
             <span className="flex flex-col gap-1">

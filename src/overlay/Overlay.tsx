@@ -63,6 +63,7 @@ export function Overlay() {
       hintTimer.current = window.setTimeout(() => setHint(null), next.durationMs);
     });
     const level = events.level((value) => {
+      if (previous.current !== "recording") return;
       setLevels((current) => [...current.slice(1), value]);
     });
     return () => {

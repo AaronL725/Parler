@@ -40,7 +40,7 @@
     "fireworks": "빠르고 저렴한 Whisper v3",
     "custom": "OpenAI 호환 내 서버",
     "local": "비공개, 무료 · 오프라인에서도 작동",
-    "magpie": "Warp Voice · Wispr Flow"
+    "magpie": "게이트웨이를 통한 음성 인식"
   },
   "local": {
     "title": "이 컴퓨터에서 음성 인식하기",
@@ -263,6 +263,10 @@
       "advanced": "고급 옵션",
       "model": "모델",
       "modelHint": "목록에서 고르거나, 서비스에서 제공하는 모델 이름을 입력하세요.",
+      "detect": "검색",
+      "enterModel": "모델 ID 입력…",
+      "unlisted": "{id} · 목록에 없음",
+      "modelCount": "검색된 음성 인식 모델 {count}개",
       "baseUrl": "서버 주소",
       "baseUrlHint": "/v1까지만 입력하고, /audio/transcriptions는 빼 주세요.",
       "live": "녹음 중 받아쓰기",
