@@ -20,10 +20,11 @@ fn cut(samples: &[f32]) -> Option<usize> {
     }
     if samples.len() >= MAX {
         let start = MAX - 4 * SECOND;
-        let (index, _) = samples[start..MAX]
-            .chunks_exact(PAUSE)
+        let (windows, _) = samples[start..MAX].as_chunks::<PAUSE>();
+        let (index, _) = windows
+            .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| audio::rms(a).total_cmp(&audio::rms(b)))?;
+            .min_by(|(_, a), (_, b)| audio::rms(*a).total_cmp(&audio::rms(*b)))?;
         return Some(start + index * PAUSE + PAUSE / 2);
     }
     let tail = samples.len() - PAUSE;
