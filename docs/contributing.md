@@ -94,8 +94,6 @@ cd src-tauri && cargo fmt --all -- --check && cargo clippy --all-targets -- -D w
 
 ## Releasing
 
-Bump the version in `package.json`, `src-tauri/Cargo.toml` and
-`src-tauri/tauri.conf.json`, then push a `vX.Y.Z` tag. The release workflow
-builds macOS (universal), Windows and Linux bundles and publishes them. With
-the `APPLE_*` secrets set, the macOS build is signed and notarized: Tauri
-notarizes the app itself, then the workflow notarizes the DMG.
+On Apple Silicon, run `pnpm check:mac` for local checks or `pnpm release:mac`
+to also sign and package the app. Upload the five files in
+`src-tauri/target/releases/vX.Y.Z/` to the matching GitHub release.

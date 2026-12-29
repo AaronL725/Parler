@@ -11,7 +11,7 @@
 //! quit or crash before putting it back, the next launch does.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// Named while the sound is muted by Parler, in the app's data directory.
@@ -24,12 +24,18 @@ static MUTED: Mutex<Option<platform::Muted>> = Mutex::new(None);
 /// At launch: puts back the sound a previous run muted and never unmuted.
 pub fn init(data_dir: PathBuf) {
     let marker = data_dir.join(MARKER);
-    if marker.exists() {
-        log::info!("Unmuting the sound left muted by the last run");
-        platform::unmute_default();
-        let _ = fs::remove_file(&marker);
-    }
+    recover(&marker, platform::unmute);
     let _ = MARKER_PATH.set(marker);
+}
+
+fn recover(marker: &Path, restore: impl FnOnce(&platform::Muted) -> Result<(), String>) {
+    let Ok(bytes) = fs::read(marker) else { return };
+    if let Ok(device) = serde_json::from_slice(&bytes) {
+        if let Err(error) = restore(&device) {
+            log::warn!("Couldn't restore the previous output: {error}");
+        }
+    }
+    let _ = fs::remove_file(marker);
 }
 
 /// Mutes the default output device, unless it is muted already.
@@ -38,39 +44,32 @@ pub fn mute() {
     if muted.is_some() {
         return;
     }
-    // Written first: a crash right after muting still leaves it behind.
-    let marker = MARKER_PATH.get();
-    if let Some(marker) = marker {
-        let written = marker
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(marker, b""));
-        if let Err(e) = written {
-            log::warn!("Couldn't note the muted sound: {e}");
-        }
-    }
     match platform::mute() {
-        Ok(Some(device)) => *muted = Some(device),
-        Ok(None) => remove_marker(),
-        Err(e) => {
-            log::warn!("Couldn't mute the sound: {e}");
-            remove_marker();
+        Ok(Some(device)) => {
+            *muted = Some(device);
+            if let Some(marker) = MARKER_PATH.get() {
+                let saved = serde_json::to_vec(&*muted)
+                    .map_err(std::io::Error::other)
+                    .and_then(|bytes| crate::settings::write_private(marker, &bytes));
+                if let Err(error) = saved {
+                    log::warn!("Couldn't note the muted output: {error}");
+                }
+            }
         }
+        Ok(None) => {}
+        Err(error) => log::warn!("Couldn't mute the sound: {error}"),
     }
 }
 
 /// Unmutes what `mute` muted, if anything.
 pub fn restore() {
-    let Some(device) = lock().take() else {
+    let mut muted = lock();
+    let Some(device) = muted.take() else {
         return;
     };
     if let Err(e) = platform::unmute(&device) {
         log::warn!("Couldn't unmute the sound: {e}");
     }
-    remove_marker();
-}
-
-fn remove_marker() {
     if let Some(marker) = MARKER_PATH.get() {
         let _ = fs::remove_file(marker);
     }
@@ -85,6 +84,8 @@ mod platform {
     //! Core Audio: the mute control of the default output device, on its
     //! main element or, for devices without one, on each channel.
 
+    use core_foundation::base::TCFType;
+    use core_foundation::string::{CFString, CFStringRef};
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr;
@@ -138,47 +139,82 @@ mod platform {
         ) -> OsStatus;
     }
 
+    #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Muted {
-        device: AudioObjectId,
+        uid: String,
         elements: Vec<u32>,
     }
 
     pub fn mute() -> Result<Option<Muted>, String> {
-        let device = default_output()?;
+        let device = output(None)?;
         let elements = mute_elements(device);
         if elements.is_empty() {
             return Err("the output device has no mute control".into());
         }
-        if elements.iter().all(|&element| is_muted(device, element)) {
-            return Ok(None);
-        }
-        // Only what this mutes is unmuted afterwards.
-        let mut muted = Vec::new();
+        let mut audible = Vec::new();
         for element in elements {
-            if !is_muted(device, element) {
-                set_mute(device, element, true)?;
-                muted.push(element);
+            if !is_muted(device, element)? {
+                audible.push(element);
             }
         }
+        if audible.is_empty() {
+            return Ok(None);
+        }
+        let uid = device_uid(device)?;
+        mute_channels(&audible, |element, mute| set_mute(device, element, mute))?;
         Ok(Some(Muted {
-            device,
-            elements: muted,
+            uid,
+            elements: audible,
         }))
     }
 
-    pub fn unmute(muted: &Muted) -> Result<(), String> {
-        for &element in &muted.elements {
-            set_mute(muted.device, element, false)?;
+    fn mute_channels(
+        elements: &[u32],
+        mut set: impl FnMut(u32, bool) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for (index, &element) in elements.iter().enumerate() {
+            if let Err(error) = set(element, true) {
+                for &changed in &elements[..index] {
+                    let _ = set(changed, false);
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }
 
-    pub fn unmute_default() {
-        if let Ok(device) = default_output() {
-            for element in mute_elements(device) {
-                let _ = set_mute(device, element, false);
-            }
+    pub fn unmute(muted: &Muted) -> Result<(), String> {
+        let uid = CFString::new(&muted.uid);
+        let device = output(Some(&uid))?;
+        let mut result = Ok(());
+        for &element in &muted.elements {
+            result = result.and(set_mute(device, element, false));
         }
+        result
+    }
+
+    fn device_uid(device: AudioObjectId) -> Result<String, String> {
+        let address = PropertyAddress {
+            selector: code(b"uid "),
+            scope: SCOPE_GLOBAL,
+            element: ELEMENT_MAIN,
+        };
+        let mut uid: CFStringRef = ptr::null();
+        let mut size = size_of::<CFStringRef>() as u32;
+        let status = unsafe {
+            AudioObjectGetPropertyData(
+                device,
+                &address,
+                0,
+                ptr::null(),
+                &mut size,
+                (&raw mut uid).cast(),
+            )
+        };
+        if status != 0 || uid.is_null() {
+            return Err(format!("cannot identify output device (status {status})"));
+        }
+        Ok(unsafe { CFString::wrap_under_create_rule(uid) }.to_string())
     }
 
     fn mute_address(element: u32) -> PropertyAddress {
@@ -189,9 +225,19 @@ mod platform {
         }
     }
 
-    fn default_output() -> Result<AudioObjectId, String> {
+    fn output(uid: Option<&CFString>) -> Result<AudioObjectId, String> {
+        let reference = uid.map_or(ptr::null(), TCFType::as_concrete_TypeRef);
+        let (selector, qualifier_size, qualifier) = if uid.is_some() {
+            (
+                code(b"uidd"),
+                size_of::<CFStringRef>() as u32,
+                (&raw const reference).cast(),
+            )
+        } else {
+            (DEFAULT_OUTPUT_DEVICE, 0, ptr::null())
+        };
         let address = PropertyAddress {
-            selector: DEFAULT_OUTPUT_DEVICE,
+            selector,
             scope: SCOPE_GLOBAL,
             element: ELEMENT_MAIN,
         };
@@ -203,14 +249,14 @@ mod platform {
             AudioObjectGetPropertyData(
                 SYSTEM_OBJECT,
                 &address,
-                0,
-                ptr::null(),
+                qualifier_size,
+                qualifier,
                 &mut size,
                 (&raw mut device).cast(),
             )
         };
         if status != 0 || device == 0 {
-            return Err(format!("no default output device (status {status})"));
+            return Err(format!("output device unavailable (status {status})"));
         }
         Ok(device)
     }
@@ -238,11 +284,10 @@ mod platform {
         }
     }
 
-    fn is_muted(device: AudioObjectId, element: u32) -> bool {
+    fn is_muted(device: AudioObjectId, element: u32) -> Result<bool, String> {
         let address = mute_address(element);
         let mut muted: u32 = 0;
         let mut size = size_of::<u32>() as u32;
-        // SAFETY: as in `default_output`; the mute control is a UInt32.
         let status = unsafe {
             AudioObjectGetPropertyData(
                 device,
@@ -253,7 +298,10 @@ mod platform {
                 (&raw mut muted).cast(),
             )
         };
-        status == 0 && muted != 0
+        if status != 0 {
+            return Err(format!("cannot read mute control (status {status})"));
+        }
+        Ok(muted != 0)
     }
 
     fn set_mute(device: AudioObjectId, element: u32, mute: bool) -> Result<(), String> {
@@ -277,6 +325,43 @@ mod platform {
             Err(format!("Core Audio status {status}"))
         }
     }
+
+    #[test]
+    fn restore_only_the_output_and_channels_parler_muted() {
+        let marker = std::env::temp_dir().join(format!("parler-mute-{}", std::process::id()));
+        let headphones = Muted {
+            uid: "headphones".into(),
+            elements: vec![2],
+        };
+        let mut restored = Vec::new();
+        for bytes in [
+            vec![],
+            b"{".to_vec(),
+            serde_json::to_vec(&headphones).unwrap(),
+        ] {
+            std::fs::write(&marker, bytes).unwrap();
+            super::recover(&marker, |device| {
+                restored.push((device.uid.clone(), device.elements.clone()));
+                Ok(())
+            });
+            assert!(!marker.exists());
+        }
+        assert_eq!(restored, [("headphones".to_string(), vec![2])]);
+    }
+
+    #[test]
+    fn failed_second_channel_rolls_back_the_first() {
+        let mut changes = Vec::new();
+        let result = mute_channels(&[1, 2], |channel, muted| {
+            changes.push((channel, muted));
+            if channel == 2 {
+                return Err("unavailable".into());
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(changes, [(1, true), (2, true), (1, false)]);
+    }
 }
 
 #[cfg(windows)]
@@ -294,6 +379,7 @@ mod platform {
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
 
+    #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Muted {
         device: String,
     }
@@ -310,10 +396,9 @@ mod platform {
                 let id = device.GetId()?;
                 let text = id.to_string();
                 CoTaskMemFree(Some(id.0 as *const _));
+                let Ok(device) = text else { return Ok(None) };
                 volume.SetMute(true, std::ptr::null())?;
-                Ok(Some(Muted {
-                    device: text.unwrap_or_default(),
-                }))
+                Ok(Some(Muted { device }))
             }
         };
         attempt().map_err(|e| e.to_string())
@@ -329,15 +414,6 @@ mod platform {
             unsafe { volume.SetMute(false, std::ptr::null()) }
         };
         attempt().map_err(|e| e.to_string())
-    }
-
-    pub fn unmute_default() {
-        let attempt = || -> WinResult<()> {
-            let volume = endpoint_volume(&default_device()?)?;
-            // SAFETY: a plain COM call on a live interface.
-            unsafe { volume.SetMute(false, std::ptr::null()) }
-        };
-        let _ = attempt();
     }
 
     fn enumerator() -> WinResult<IMMDeviceEnumerator> {
@@ -366,6 +442,7 @@ mod platform {
 
     use std::process::Command;
 
+    #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Muted {
         sink: String,
     }
@@ -381,10 +458,6 @@ mod platform {
 
     pub fn unmute(muted: &Muted) -> Result<(), String> {
         pactl(&["set-sink-mute", &muted.sink, "0"]).map(drop)
-    }
-
-    pub fn unmute_default() {
-        let _ = pactl(&["set-sink-mute", "@DEFAULT_SINK@", "0"]);
     }
 
     fn pactl(args: &[&str]) -> Result<String, String> {
@@ -407,6 +480,7 @@ mod platform {
 
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 mod platform {
+    #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Muted;
 
     pub fn mute() -> Result<Option<Muted>, String> {
@@ -416,6 +490,4 @@ mod platform {
     pub fn unmute(_: &Muted) -> Result<(), String> {
         Ok(())
     }
-
-    pub fn unmute_default() {}
 }
